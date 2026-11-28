@@ -15,8 +15,9 @@ set -euo pipefail
 #                              password, and the Rex app's forwards
 #   fleet status [SERVER...]   one line per server, its role, and what differs from fleet.conf
 #   fleet role [SERVER]        each server's role now, or SERVER's: prod or next
-#   fleet update [SERVER...]   bring the next group to its newest version, and swap
-#                              the groups when it serves what prod's branch names
+#   fleet update [SERVER...]   bring the next group to its newest version, or the
+#                              commit pin-next holds, and swap the groups when it
+#                              serves what prod's branch names
 #   fleet restart [SERVER...]  stop and start the servers' workloads cleanly
 #   fleet reboot [SERVER...]   restart the servers themselves, cleanly, in turn
 #   fleet shutdown [SERVER...] turn them off, cleanly, in turn
@@ -93,6 +94,7 @@ export CF_QUIET=1
 STATE_DIR="$HOME/Library/Application Support/dots"
 PURGED="$STATE_DIR/purged"
 SWAPPED="$STATE_DIR/swapped"
+PINNED="$STATE_DIR/pin-next"
 # How long the group that left prod keeps what it ran, so pushing prod's
 # branch back to it swaps back at once, before it builds next's newest.
 soak=$((2 * 3600))
@@ -968,6 +970,14 @@ resolve() {
     [ -n "$commit" ] && echo "$commit"
 }
 
+# Whether PINNED holds next at a commit, which a release writes for its roll and
+# removes after it (brain's fleet-build/release.sh), until prod runs it.
+pinned() {
+    [ -s "$PINNED" ] || return 1
+    grep -Exq '[0-9a-f]{40}' "$PINNED" || { echo "$PINNED holds no commit." >&2; exit 1; }
+    [ "$(cat "$PINNED")" != "$(cat "$work/pin.prod")" ]
+}
+
 # The last of what SERVER's fetch said of a macOS update: downloaded or not.
 macos_note() {
     grep -E '^(macOS .* is downloaded|Could not download macOS .*)\.$' "$work/fetch.$1" | tail -1 || true
@@ -1251,13 +1261,16 @@ update() {
     trap 'unhold; clear_passwords; rm -rf "$work" "$LOCK"' EXIT
     roles
     # The next group's version: prod's while the prod group does not run it,
-    # which the next group then takes prod on; next's newest otherwise, but
-    # not within the soak after a swap, while the group that left prod keeps
-    # what it ran, from the swap this run makes on.
+    # which the next group then takes prod on; next's newest otherwise, or the
+    # pinned commit, but not within the soak after a swap, while the group that
+    # left prod keeps what it ran, from the swap this run makes on.
     if ! all_at prod "$(cat "$work/pin.prod")"; then
         cp "$work/pin.prod" "$work/pin.next"
     elif [ -n "$swapping" ] || [ $(($(date +%s) - $(cat "$SWAPPED" 2>/dev/null || echo 0))) -lt "$soak" ]; then
         echo "== The next group keeps what it runs: prod swapped less than $((soak / 3600)) hours ago."
+    elif pinned; then
+        cp "$PINNED" "$work/pin.next"
+        echo "== The next group takes the pinned $(cut -c1-8 "$PINNED") ($PINNED)."
     elif ! resolve next > "$work/pin.next"; then
         echo "Could not find next's commit." >&2
         exit 1
@@ -1276,7 +1289,7 @@ update() {
                 crashed | 'not serving' | unreachable) leave "$server" "$server is $state" ;;
                 *) echo "$server is $state: left alone this hour." ;;
             esac
-        elif at_pin "$server" "$pin" && held "$server"; then
+        elif [ -z "${force:-}" ] && at_pin "$server" "$pin" && held "$server"; then
             echo "$server is held for timed work and has its version: left alone."
         else
             kept="$kept $server"
@@ -1570,7 +1583,14 @@ status() {
     # What prod's branch names and the prod group does not run yet, and what
     # next has newer than the next group.
     for role in prod next; do
-        if [ "$role" = prod ]; then pin="$(cat "$work/pin.prod")"; else pin="$(resolve next 2>/dev/null)" || continue; fi
+        if [ "$role" = prod ]; then
+            pin="$(cat "$work/pin.prod")"
+        elif pinned; then
+            pin="$(cat "$PINNED")"
+            echo "next is pinned to ${pin:0:8} ($PINNED)"
+        else
+            pin="$(resolve next 2>/dev/null)" || continue
+        fi
         behind="$(entries "$@" | awk -v role="$role" '$2 == role { print $1 }' | while read -r server; do
             answered "$server" && ! at_pin "$server" "$pin" && echo "$server"; done | xargs)"
         [ -z "$behind" ] || echo "$role has ${pin:0:8}, which $behind do not run; run fleet update"
