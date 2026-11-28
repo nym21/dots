@@ -94,14 +94,7 @@ brew upgrade
 
 echo "Updating Rust and the Cargo tools..."
 rustup update
-# A tool linked to Homebrew's libraries stops loading when Homebrew removes or
-# upgrades one (libgit2, 11-28), and cargo-update can't then update itself.
-cargo install-update --version >/dev/null 2>&1 || cargo install --locked --force cargo-update
-# Only the listed tools, installing any missing: ship install chooses the
-# version a server's workloads run.
-# shellcheck disable=SC2046
-cargo install-update --allow-no-update --locked \
-    $(cat "$DOTS_DIR/shared/cargo.txt" "$DOTS_DIR/$ROLE/cargo.txt" 2>/dev/null)
+install_cargo_tools
 
 # What this Mac has that dots does not list, so the Macs stay alike: add it to
 # a Brewfile or Cargo list, or uninstall it. Bitview's crates are a server's

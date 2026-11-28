@@ -23,6 +23,15 @@ ROLE_DIR="$(dirname "$SHARED_DIR")/$ROLE"
 # Homebrew asks before each install or upgrade by default.
 export HOMEBREW_NO_ASK=1 HOMEBREW_NO_ENV_HINTS=1
 
+# Install the listed Cargo tools that are missing and upgrade the outdated, with
+# Cargo alone: cargo-update, linked to Homebrew's libraries, stopped loading
+# when Homebrew removed one. A server's workloads are not listed: ship install
+# chooses their version.
+install_cargo_tools() {
+    # shellcheck disable=SC2046
+    cargo install --locked $(cat "$SHARED_DIR/cargo.txt" "$ROLE_DIR/cargo.txt" 2>/dev/null)
+}
+
 link() {
     if [ -L "$2" ]; then
         [ "$(readlink "$2")" = "$1" ] && return 0
@@ -254,12 +263,7 @@ shared_setup() {
 
     # --- Cargo packages ---
     echo "Installing cargo packages..."
-    cat "$SHARED_DIR/cargo.txt" "$ROLE_DIR/cargo.txt" 2>/dev/null |
-        while IFS= read -r pkg || [ -n "$pkg" ]; do
-            [ -n "$pkg" ] || continue
-            echo "Installing ${pkg}..."
-            cargo install --locked "$pkg" </dev/null
-        done
+    install_cargo_tools
 
     # --- Fish shell ---
     setup_fish_shell

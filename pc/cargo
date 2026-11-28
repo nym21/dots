@@ -112,7 +112,7 @@ exec /usr/bin/perl -e '
     my ($sub, $self, $lock) = splice(@ARGV, 0, 3);
     # Cargo config, CARGO_BUILD_TARGET_DIR and target overrides inside aliases are outside this check.
     sub own_target {
-        return if $sub =~ /\A(?:hold|fetch|install|update|generate-lockfile|add|remove|rm|init|new|config|info|uninstall|report|install-update|install-update-config)\z/;
+        return if $sub =~ /\A(?:hold|fetch|install|update|generate-lockfile|add|remove|rm|init|new|config|info|uninstall|report)\z/;
         my ($target, $manifest, $directory);
         my @global = ($ARGV[1] // "") =~ /^\+/ ? ($ARGV[1]) : ();
         for (my $i = 1; $i < @ARGV; ++$i) {
