@@ -94,6 +94,9 @@ brew upgrade
 
 echo "Updating Rust and the Cargo tools..."
 rustup update
+# A tool linked to Homebrew's libraries stops loading when Homebrew removes or
+# upgrades one (libgit2, 11-28), and cargo-update can't then update itself.
+cargo install-update --version >/dev/null 2>&1 || cargo install --locked --force cargo-update
 # Only the listed tools, installing any missing: ship install chooses the
 # version a server's workloads run.
 # shellcheck disable=SC2046
