@@ -90,10 +90,9 @@ link "$ROLE_DIR/cargo" /opt/homebrew/bin/cargo
 agent_domain="gui/$(id -u)"
 agent_dir="$HOME/Library/LaunchAgents"
 mkdir -p "$agent_dir" "$HOME/Library/Logs"
-link "$ROLE_DIR/bitview-reap" "$HOME/.local/bin/bitview-reap"
 link "$ROLE_DIR/bitview-dev" "$HOME/.local/bin/bitview-dev"
 # bitview-dev builds what bitviewd runs, and restarts it onto each build.
-for job in bitview-reap bitviewd bitview-dev; do
+for job in bitviewd bitview-dev; do
     label=com.local.$job
     plist="$agent_dir/$label.plist"
     if ! cmp -s "$ROLE_DIR/$label.plist" "$plist" ||

@@ -21,6 +21,30 @@
 # regtest bitcoind held every build from 18:40 on 2026-11-20) can't keep the
 # lock: it frees when the script exits. A plain build still shares the
 # pipe with its children, so a build script that leaves one running would.
+#
+# Every target dir has a known lifetime, set here rather than guessed later by
+# a cleaner: a primary checkout's own target/ (~/Developer/<repo> or
+# ~/Developer/refs/<repo> with a .git dir), a tree in the build cache
+# (~/Library/Caches/bitview-build: bitview-bin's slots, land), or a throwaway
+# tree in a dated scratch dir (~/Developer/brain/bin/scratch JOB), which
+# disk-tidy deletes by its date. Any other target is refused: worktree and
+# scratchpad targets were found only once the disk filled (2026-11-25, 11-28).
+# Free space is checked when a build takes its target, after its lock, the one
+# moment the target is known idle: under 150 GiB it drops the target's
+# incremental/ (our crates rebuild, dependencies stay), under 100 GiB every
+# profile of it (a cold build). Cargo's own locks, taken without waiting,
+# prove no other build holds a profile; one in use is left and named.
+#
+# States x events for that prune:
+#   another build holds the profile   -> left, named on stderr and in the log
+#   a build starts during the move    -> it waits on Cargo's lock, then
+#                                        rebuilds what went
+#   killed mid-move or mid-rm         -> entries were renamed to .drop-* under
+#                                        the target, whole; the next prune of
+#                                        that target deletes them
+#   the rm outlives the build         -> fine: it is detached and holds no
+#                                        lock pipe, so the cargo lock frees
+#   df fails                          -> warned, no prune, the build runs
 real="$HOME/.cargo/bin/cargo"
 self=/opt/homebrew/bin/cargo
 lock="$HOME/Developer/brain/bin/lock"
@@ -105,11 +129,20 @@ export CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER
 # 2 h 38 min behind newer ones when every waiter blocked on one flock,
 # 2026-11-18); its two slots are ONE_CARGO_SLOT, for a build tree per slot.
 exec /usr/bin/perl -e '
-    use Fcntl qw(F_SETFD);
+    use Fcntl qw(F_SETFD LOCK_EX LOCK_NB);
+    use File::Glob qw(bsd_glob);
     use IPC::Open2 qw(open2);
-    use POSIX qw(_exit);
+    use POSIX qw(_exit setsid);
     use Time::HiRes qw(time sleep);
+    use constant { FLOOR_GIB => 150, HARD_GIB => 100 };
     my ($sub, $self, $lock) = splice(@ARGV, 0, 3);
+    my $home = $ENV{HOME};
+    my $log_path = "$home/Library/Logs/cargo-shim.log";
+    sub slot_target {
+        my ($target, $root) = @_;
+        return 1 if $target =~ m{\A\Q$home\E/Library/Caches/(?:bitview-build|brain-scratch/\d{4}-\d\d-\d\d)/[^/]};
+        return $target eq "$root/target" && -d "$root/.git" && $root =~ m{\A\Q$home\E/Developer/(?:refs/)?[^/]+\z};
+    }
     # Cargo config, CARGO_BUILD_TARGET_DIR and target overrides inside aliases are outside this check.
     sub own_target {
         return if $sub =~ /\A(?:hold|fetch|install|update|generate-lockfile|add|remove|rm|init|new|config|info|uninstall|report)\z/;
@@ -138,8 +171,16 @@ exec /usr/bin/perl -e '
         $target //= $ENV{CARGO_TARGET_DIR} // "$root/target";
         length $target or die "one-cargo: empty target path\n";
         $target = "$directory/$target" if defined $directory && $target !~ m{\A/};
-        unless (-d $target) { require File::Path; File::Path::make_path($target) }
+        my @made;
+        unless (-d $target) { require File::Path; @made = File::Path::make_path($target) }
+        my $given = $target;
         $target = Cwd::abs_path($target) or die "one-cargo: cannot resolve $target\n";
+        unless (slot_target($target, $root)) {
+            rmdir $_ for reverse @made;
+            die "one-cargo: target $given has no lifetime: build in the checkout itself (its target/), in a tree under"
+                . " ~/Library/Caches/bitview-build (bitview-bin <sha> builds any mono commit), or in a throwaway tree"
+                . " under \$(~/Developer/brain/bin/scratch JOB), with its target inside it\n";
+        }
         my $marker = "$target/.owner";
         unless (-e $marker) {
             require File::Temp;
@@ -154,10 +195,56 @@ exec /usr/bin/perl -e '
         chomp $owner;
         die "one-cargo: target $target belongs to workspace $owner; workspace $root must use its own CARGO_TARGET_DIR\n"
             if $owner ne $root;
+        return $target;
     }
-    own_target();
+    # Profiles are renamed aside to .drop-* under Cargo locks, then a detached rm deletes them so the build need not
+    # wait; see the header.
+    sub prune {
+        my ($target) = @_;
+        open(my $df, "-|", "/bin/df", "-k", $target) or return warn "one-cargo: df: $!\n";
+        my (undef, $line) = <$df>;
+        close $df;
+        my $kib = (split " ", $line // "")[3] // "";
+        $kib =~ /\A\d+\z/ or return warn "one-cargo: cannot read free space at $target\n";
+        my $gib = $kib / 1048576;
+        return if $gib >= FLOOR_GIB;
+        my $whole = $gib < HARD_GIB;
+        my $glob = sub { bsd_glob(($_[0] =~ s/([\\*?\[\]{}~])/\\$1/gr) . $_[1]) };
+        my ($n, $dropped, @busy) = (0, 0);
+        for my $profile (map { s{/\.cargo-lock\z}{}r } $glob->($target, "/*/.cargo-lock"), $glob->($target, "/*/*/.cargo-lock")) {
+            my @files = $glob->($profile, "/.cargo*-lock");
+            my @held = map { my $f; open($f, "<", $_) && flock($f, LOCK_EX | LOCK_NB) ? $f : () } @files;
+            if (@held < @files) { push @busy, $profile; next }
+            opendir(my $dir, $profile) or next;
+            for (grep { $whole ? !/\A(?:\.\.?|\.cargo.*-lock)\z/ : $_ eq "incremental" } readdir $dir) {
+                rename("$profile/$_", "$target/.drop-$$-" . $n++) ? $dropped++ : warn "one-cargo: cannot move $profile/$_ aside: $!\n";
+            }
+        }
+        if (my @drops = $glob->($target, "/.drop-*")) {
+            my $pid = fork;
+            if (defined $pid && !$pid) {
+                setsid();
+                fork and _exit(0);
+                POSIX::close($_) for 3 .. 255;
+                open(STDIN, "<", "/dev/null");
+                open(STDOUT, ">", "/dev/null");
+                open(STDERR, ">", "/dev/null");
+                exec "/bin/rm", "-rf", @drops;
+                _exit(1);
+            }
+            waitpid($pid, 0) if $pid;
+        }
+        return unless $dropped || @busy;
+        my $what = $whole ? "every profile" : "incremental/";
+        printf STDERR "cargo: %.0f GiB free, dropped %s of %s%s\n", $gib, $what, $target, @busy ? "; in use, left: @busy" : "";
+        open(my $log, ">>", $log_path) or return;
+        printf {$log} "time=%.3f prune=%s free_gib=%.1f dropped=%d busy=%d target=\"%s\"\n",
+            time, $whole ? "profiles" : "incremental", $gib, $dropped, scalar @busy, $target;
+    }
+    my $target = own_target();
     if (length($ENV{ONE_CARGO_HELD} // "")) {
         $ENV{ONE_CARGO_NESTED} = 1;
+        prune($target) if defined $target;
         exec { $ARGV[0] } @ARGV or die "one-cargo: $ARGV[0]: $!\n";
     }
     my $queued = time;
@@ -165,6 +252,7 @@ exec /usr/bin/perl -e '
     my ($slot) = (<$held> // "") =~ /\Aheld ([12])\n\z/ or die "one-cargo: lock hold ended without holding\n";
     my ($rustc_cpu, $pressure) = $slot == 2 ? split(" ", `$self --one-cargo-room`) : ("-", "-");
     print STDERR "cargo slot $slot\n" if time - $queued > 1;
+    prune($target) if defined $target;
     $ENV{ONE_CARGO_SLOT} = $slot;
     $ENV{ONE_CARGO_HELD} = 1;
     # A hold script never gets the pipe (it stays close-on-exec); see the header.
@@ -184,7 +272,7 @@ exec /usr/bin/perl -e '
                 push @head, $arg, $ARGV[++$i];
             }
         }
-        open(my $log, ">>", "$ENV{HOME}/Library/Logs/cargo-shim.log") or return;
+        open(my $log, ">>", $log_path) or return;
         pipe(my $read, my $write) or return;
         fcntl($write, F_SETFD, 0) or return;
         my $pid = fork();
