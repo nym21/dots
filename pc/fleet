@@ -1872,24 +1872,35 @@ health() {
     report
 }
 
-# Why this Mac's dots, whose fleet runs against the servers, differs from what
-# they pull, origin's main, after fetching it; nothing when it does not.
-dots_differs() {
-    local dots="$1" branch
-    git -C "$dots" fetch -q origin main 2>/dev/null || true
-    branch="$(git -C "$dots" symbolic-ref -q --short HEAD || echo 'a detached HEAD')"
-    if [ -n "$(git -C "$dots" status --porcelain)" ]; then
-        echo "dots has uncommitted changes"
-    elif [ "$branch" != main ]; then
-        echo "dots is on $branch, not main, which the servers pull"
-    elif [ "$(git -C "$dots" rev-parse HEAD)" != "$(git -C "$dots" rev-parse origin/main)" ]; then
-        echo "dots's main is not origin's, which the servers pull"
-    fi
+# fleet auto runs from a copy of origin's main it owns, the commit the
+# servers pull, so nothing in this checkout (a branch, changes not committed
+# or pushed) stops or changes what it deploys; to keep it off a server, hold
+# the server. The copy reads fleet's state where this checkout does: the
+# absolute STATE_DIR, LOCKS and logs, and pc/.tunnels, git-ignored, linked in.
+# A new commit's copy replaces the old by a rename, never in place, as bash
+# reads a running script as it goes.
+AUTO_COPY="$HOME/.local/state/dots-auto"
+own_copy() {
+    local dots commit new="$AUTO_COPY.new"
+    dots="$(dirname "$PC_DIR")"
+    # Chained, as its caller's || turns set -e off here.
+    git -C "$dots" fetch -q origin main && commit="$(git -C "$dots" rev-parse origin/main)" || return 1
+    [ "$(cat "$AUTO_COPY/.commit" 2>/dev/null)" != "$commit" ] || return 0
+    rm -rf "$new" && mkdir -p "$new" &&
+        git -C "$dots" archive "$commit" | tar -x -C "$new" &&
+        ln -s "$PC_DIR/.tunnels" "$new/pc/.tunnels" &&
+        echo "$commit" > "$new/.commit" &&
+        rm -rf "$AUTO_COPY" && mv "$new" "$AUTO_COPY"
 }
 
 auto() {
-    local log="$HOME/Library/Logs/fleet-auto.log" dots differs silent='' pid long='' checked status=0
-    dots="$(dirname "$PC_DIR")"
+    local log="$HOME/Library/Logs/fleet-auto.log" silent='' pid long='' checked status=0
+    # The copy knows itself by the commit it records, whatever path leads to it.
+    if [ ! -e "$PC_DIR/../.commit" ]; then
+        # A fetch that fails, as offline, runs the copy it has.
+        own_copy || echo "$(stamp) no new copy of origin's main: running $(cat "$AUTO_COPY/.commit" 2>/dev/null || echo 'no copy')"
+        exec "$AUTO_COPY/pc/fleet" auto
+    fi
     # Its log keeps the last 5 to 10 MB, cut in place, as launchd writes this
     # run's output to the file it opened.
     if [ "$(stat -f %z "$log" 2>/dev/null || echo 0)" -gt 10485760 ]; then
@@ -1900,13 +1911,6 @@ auto() {
     checked="$SECONDS"
     if ! pmset -g batt | grep -q "'AC Power'"; then
         echo "$(stamp) skipped: on battery"
-        return 0
-    fi
-    differs="$(dots_differs "$dots")"
-    if [ -n "$differs" ]; then
-        echo "$(stamp) skipped: $differs"
-        failing update "fleet update skips: $differs"
-        report
         return 0
     fi
     # Any server in reach, as one down leaves only its group alone.

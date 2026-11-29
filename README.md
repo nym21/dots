@@ -342,9 +342,13 @@ connection, takes it up again, one job at a time on each server, a later one
 waiting for an earlier one, as of a run cut short.
 
 `fleet auto`, which a LaunchAgent that setup and `ship update` install runs
-hourly, runs `fleet update` without a terminal, when this Mac is on power, its
-dots is exactly origin's `main`, which the servers pull (not another branch, nor
-changes left to commit, push or pull), and a server answers. That one check brings the next group a new
+hourly, runs `fleet update` without a terminal, when this Mac is on power and
+a server answers, from a copy of origin's `main` it owns in
+`~/.local/state/dots-auto`, the commit the servers pull: what this checkout
+holds (another branch, changes not committed or pushed) neither stops nor
+changes it, and the copy keeps fleet's state where the checkout does (`STATE_DIR`,
+the logs, `pc/.tunnels` linked in). To keep it off a server, hold it (see
+[Holds](#holds)). That one check brings the next group a new
 `next` commit within the hour, prod a promoted one by a swap, and the next
 group Homebrew, Rust, Rex, cloudflared, Bitcoin Core, Tailscale, and macOS's
 updates, major upgrades included, which a prod server gets once it is next; a run with nothing new
@@ -370,7 +374,7 @@ or unreachable) and how many serve each role's tunnel against its floor.
 A failure that lasts 3 hours reaches the owner: prod's tunnel below its floor,
 as when one of its servers fails, by one text (brain's `ping --now`) at
 its start and one when it recovers; anything else, a server failing, an update
-failing, skipping as dots differs, or running past a day, by one line in brain's
+failing, or running past a day, by one line in brain's
 `todo/dots.md`, kept while it lasts. Held and catching up are no failures, and
 nothing is kept while no server answers, as when this Mac is offline.
 `ship status` says when none succeeded for over 3 days.
