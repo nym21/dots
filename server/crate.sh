@@ -88,7 +88,7 @@ install_crate() {
             # install neither replaces the binaries there nor makes the next
             # build there start over with other flags.
             cargo install --locked --path "$HOME/Developer/mono/crates/$crate" \
-                --target-dir "$HOME/Library/Caches/dots/mono-target"
+                --target-dir "$HOME/Library/Caches/bitview-build/install-target"
             ;;
         *)
             if [ -n "$pin" ]; then

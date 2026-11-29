@@ -23,12 +23,18 @@
 # pipe with its children, so a build script that leaves one running would.
 #
 # Every target dir has a known lifetime, set here rather than guessed later by
-# a cleaner: a primary checkout's own target/ (~/Developer/<repo> or
-# ~/Developer/refs/<repo> with a .git dir), a tree in the build cache
+# a cleaner: a primary checkout's (~/Developer/<repo> or
+# ~/Developer/refs/<repo> with a .git dir) own target/ or a dir in it such as
+# cargo-hawk's target/hawk, a tree in the build cache
 # (~/Library/Caches/bitview-build: bitview-bin's slots, land), or a throwaway
 # tree in a dated scratch dir (~/Developer/brain/bin/scratch JOB), which
 # disk-tidy deletes by its date. Any other target is refused: worktree and
 # scratchpad targets were found only once the disk filled (2026-11-25, 11-28).
+# An install with --path builds in that workspace's target/, which is checked
+# as a build's is; one given a target (--target-dir or CARGO_TARGET_DIR) may
+# use only the cache or scratch trees; any other builds in a temp dir Cargo
+# deletes. Profiles are found up to three levels down (26-29 ms on mono's and
+# a slot's target, measured 11-29, only under the floor).
 # Free space is checked when a build takes its target, after its lock, the one
 # moment the target is known idle: under 150 GiB it drops the target's
 # incremental/ (our crates rebuild, dependencies stay), under 100 GiB every
@@ -141,34 +147,43 @@ exec /usr/bin/perl -e '
     sub slot_target {
         my ($target, $root) = @_;
         return 1 if $target =~ m{\A\Q$home\E/Library/Caches/(?:bitview-build|brain-scratch/\d{4}-\d\d-\d\d)/[^/]};
-        return $target eq "$root/target" && -d "$root/.git" && $root =~ m{\A\Q$home\E/Developer/(?:refs/)?[^/]+\z};
+        return defined $root && $target =~ m{\A\Q$root\E/target(?:/|\z)} && -d "$root/.git" && $root =~ m{\A\Q$home\E/Developer/(?:refs/)?[^/]+\z};
     }
     # Cargo config, CARGO_BUILD_TARGET_DIR and target overrides inside aliases are outside this check.
     sub own_target {
-        return if $sub =~ /\A(?:hold|fetch|install|update|generate-lockfile|add|remove|rm|init|new|config|info|uninstall|report)\z/;
-        my ($target, $manifest, $directory);
+        return if $sub =~ /\A(?:hold|fetch|update|generate-lockfile|add|remove|rm|init|new|config|info|uninstall|report)\z/;
+        my ($target, $manifest, $directory, $path);
         my @global = ($ARGV[1] // "") =~ /^\+/ ? ($ARGV[1]) : ();
         for (my $i = 1; $i < @ARGV; ++$i) {
             my $arg = $ARGV[$i];
             last if $arg eq "--";
             return if $arg eq "--help" || $arg eq "-h";
-            next unless $arg =~ /\A(--target-dir|--manifest-path|-[CmZ])(?:=(.*))?\z/s || $arg =~ /\A(-[CmZ])(.+)\z/s;
+            next unless $arg =~ /\A(--target-dir|--manifest-path|--path|-[CmZ])(?:=(.*))?\z/s || $arg =~ /\A(-[CmZ])(.+)\z/s;
             my ($key, $value) = ($1, $2 // $ARGV[++$i]);
             defined $value && length $value or die "one-cargo: missing value for $key\n";
             if ($key eq "--target-dir") { $target = $value }
             elsif ($key eq "--manifest-path" || $key eq "-m") { $manifest = $value }
+            elsif ($key eq "--path") { $path = $value }
             else { push @global, $key, $value; $directory = $value if $key eq "-C" }
         }
-        push @global, "locate-project", "--workspace", "--message-format", "plain";
-        push @global, "--manifest-path", $manifest if defined $manifest;
-        open(my $pipe, "-|", $ARGV[0], @global) or die "one-cargo: cannot inspect workspace: $!\n";
-        my $project = do { local $/; <$pipe> };
-        close($pipe) && defined $project && length $project or die "one-cargo: cannot locate workspace\n";
-        chomp $project;
         require Cwd;
-        require File::Basename;
-        my $root = Cwd::abs_path(File::Basename::dirname($project)) or die "one-cargo: cannot resolve workspace root\n";
-        $target //= $ENV{CARGO_TARGET_DIR} // "$root/target";
+        my $install = $sub eq "install";
+        $target //= $ENV{CARGO_TARGET_DIR};
+        return if $install && !defined $target && !defined $path;   # a temp dir Cargo deletes
+        my $root;
+        # An install given a target has no workspace and no owner record: its sources may come from anywhere.
+        unless ($install && defined $target) {
+            $manifest = "$path/Cargo.toml" if $install;
+            push @global, "locate-project", "--workspace", "--message-format", "plain";
+            push @global, "--manifest-path", $manifest if defined $manifest;
+            open(my $pipe, "-|", $ARGV[0], @global) or die "one-cargo: cannot inspect workspace: $!\n";
+            my $project = do { local $/; <$pipe> };
+            close($pipe) && defined $project && length $project or die "one-cargo: cannot locate workspace\n";
+            chomp $project;
+            require File::Basename;
+            $root = Cwd::abs_path(File::Basename::dirname($project)) or die "one-cargo: cannot resolve workspace root\n";
+            $target //= "$root/target";
+        }
         length $target or die "one-cargo: empty target path\n";
         $target = "$directory/$target" if defined $directory && $target !~ m{\A/};
         my @made;
@@ -179,8 +194,10 @@ exec /usr/bin/perl -e '
             rmdir $_ for reverse @made;
             die "one-cargo: target $given has no lifetime: build in the checkout itself (its target/), in a tree under"
                 . " ~/Library/Caches/bitview-build (bitview-bin <sha> builds any mono commit), or in a throwaway tree"
-                . " under \$(~/Developer/brain/bin/scratch JOB), with its target inside it\n";
+                . " under \$(~/Developer/brain/bin/scratch JOB), with its target inside it"
+                . ($root ? "" : "; an install given a target may use only the last two") . "\n";
         }
+        return $target unless defined $root;
         my $marker = "$target/.owner";
         unless (-e $marker) {
             require File::Temp;
@@ -211,7 +228,7 @@ exec /usr/bin/perl -e '
         my $whole = $gib < HARD_GIB;
         my $glob = sub { bsd_glob(($_[0] =~ s/([\\*?\[\]{}~])/\\$1/gr) . $_[1]) };
         my ($n, $dropped, @busy) = (0, 0);
-        for my $profile (map { s{/\.cargo-lock\z}{}r } $glob->($target, "/*/.cargo-lock"), $glob->($target, "/*/*/.cargo-lock")) {
+        for my $profile (map { s{/\.cargo-lock\z}{}r } map { $glob->($target, $_) } "/*/.cargo-lock", "/*/*/.cargo-lock", "/*/*/*/.cargo-lock") {
             my @files = $glob->($profile, "/.cargo*-lock");
             my @held = map { my $f; open($f, "<", $_) && flock($f, LOCK_EX | LOCK_NB) ? $f : () } @files;
             if (@held < @files) { push @busy, $profile; next }
@@ -220,7 +237,8 @@ exec /usr/bin/perl -e '
                 rename("$profile/$_", "$target/.drop-$$-" . $n++) ? $dropped++ : warn "one-cargo: cannot move $profile/$_ aside: $!\n";
             }
         }
-        if (my @drops = $glob->($target, "/.drop-*")) {
+        # Also leftovers of a nested target (target/hawk/.drop-*), whose own prune may never come back to them.
+        if (my @drops = map { $glob->($target, $_) } "/.drop-*", "/*/.drop-*", "/*/*/.drop-*") {
             my $pid = fork;
             if (defined $pid && !$pid) {
                 setsid();
