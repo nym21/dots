@@ -353,7 +353,7 @@ busy() {
 held() {
     local by
     by="$(holder "$1")"
-    [ -n "$by" ] && [ "$by" != fleet-auto ]
+    [ -n "$by" ] && [ "$by" != fleet-auto ] && [ "$by" != "${FLEET_HOLDER:-}" ]
 }
 # Who holds that lock, fleet-auto included; nothing when free or there is none.
 holder() {
@@ -1184,13 +1184,17 @@ locked=''
 # times, nor does timed work start on one fleet is changing. fleet auto waits
 # up to 50 minutes for it, a run by hand a second; then the run stops with
 # status 4, naming the holder, which fleet auto takes as its hour skipped.
-# --force skips the gate, as for the holder running fleet on its own server.
+# --force skips the gate, as for the holder running fleet on its own server. A
+# server FLEET_HOLDER holds is fleet's to change as if it took it, and counts as
+# free for a swap: a release holds next from its update until its swap, so no
+# one waiting in the line takes a server between the two.
 hold() {
     local server wait=1
     [ -z "${force:-}" ] || return 0
     [ -z "${FLEET_AUTO:-}" ] || wait=3000
     for server; do
-        if [ ! -x "$LOCKS/$server-lock" ] || grep -qx "$server" "$work/held" 2>/dev/null; then continue; fi
+        if [ ! -x "$LOCKS/$server-lock" ] || grep -qx "$server" "$work/held" 2>/dev/null ||
+            { [ -n "${FLEET_HOLDER:-}" ] && [ "$(holder "$server")" = "$FLEET_HOLDER" ]; }; then continue; fi
         if ! "$LOCKS/$server-lock" take fleet-auto "$wait" -p $$ >/dev/null; then
             echo "$server is held for timed work ($("$LOCKS/$server-lock" status | head -1)); stopping here (--force goes on over it)." >&2
             exit 4

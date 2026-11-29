@@ -251,8 +251,10 @@ then the run stops with status 4, naming the holder, which `fleet auto` takes
 as its hour skipped. `--force` goes on over a hold, as when the holder runs
 fleet on its own server (`fleet reboot --force m6-2` before a bench). A held
 server that needs no new build is left alone, and a group with a held server
-never takes prod. The other next server keeps `next` meanwhile. Nothing in
-`fleet.conf` changes for a hold.
+never takes prod. The other next server keeps `next` meanwhile. A release
+holds next from each server's update to the swap and names its hold in
+`FLEET_HOLDER`: fleet changes those servers, and swaps to them, as if the
+holds were its own. Nothing in `fleet.conf` changes for a hold.
 
 ### Setting up
 

@@ -543,6 +543,16 @@ check "and fleet auto's run that would build on it waits for its lock, then stop
 check "while a run by hand, as the holder's with --force, builds on it" eval \
     'rm -f "$SIM/takes" && sim_fleet update --force m6-2 && grep -qx m6-2 "$SIM/fetched" && [ ! -e "$SIM/takes" ]'
 
+# A release's own hold on a next server, named in FLEET_HOLDER.
+sim_setup P0 N1
+echo N1 > "$SIM/pin.prod"
+mkdir -p "$SIM/home/Developer/brain/bin"
+printf '#!/bin/bash\ncase "$1" in status) echo "held: release-1 since 2026-11-23T09:08:14Z (9 min)" ;; take) echo "$2" >> "$SIM/takes"; exit 75 ;; esac\n' \
+    > "$SIM/home/Developer/brain/bin/m6-2-lock"
+chmod +x "$SIM/home/Developer/brain/bin/m6-2-lock"
+check "a hold named in FLEET_HOLDER is fleet's own: its group takes prod, the lock not taken" eval \
+    'FLEET_HOLDER=release-1 sim_fleet update && grep -qx prod "$SIM/m/m6-2/applied" && [ ! -e "$SIM/takes" ] && sim_final b P0 && sim_floors'
+
 # Prod never restarts.
 sim_setup P0 N0
 check "a prod server is never restarted: its tunnels would fall below their floor" eval \
