@@ -39,7 +39,9 @@ The workstation runs a second Claude account from `~/.claude-2`, whose login
 and session state are its own, the rest linked to `~/.claude`'s: rules,
 settings, skills, agents, plugins, memory and transcripts. Setup makes those
 links and adds it to T3 as the provider instance "Claude 2", when T3 is
-installed; its login is one of the steps setup lists.
+installed; its login is one of the steps setup lists. Edit settings in
+`~/.claude/settings.json` only: moving a new file over the second account's
+link replaces it with a copy, which brain sync reports.
 
 One tool cannot come from the Brewfile: **`cargo-hawk`** comes from Astral's
 installer, which setup and `ship update` run when a newer release is out:

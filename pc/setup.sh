@@ -22,8 +22,10 @@ merge_agent_settings
 # A second Claude account, in its own config dir: only its login and session
 # state are its own, and the rest is linked to the first account's, so both
 # share rules, settings, skills, plugins, memory and transcripts. Claude Code
-# writes settings through the link, keeping it. Account 1 keeps the default
-# dir: CLAUDE_CONFIG_DIR set, even to ~/.claude, names another keychain item.
+# writes settings through the link, keeping it, but a new file moved over the
+# link replaces it, so edits go to account 1's file, and brain sync reports a
+# copy. Account 1 keeps the default dir: CLAUDE_CONFIG_DIR set, even to
+# ~/.claude, names another keychain item.
 mkdir -p ~/.claude-2
 for name in CLAUDE.md settings.json skills agents plugins projects; do
     link ~/.claude/"$name" ~/.claude-2/"$name"
