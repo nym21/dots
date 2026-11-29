@@ -39,8 +39,6 @@ STATE_FILE="$HOME/.config/dots/running/tunnels"
 # block on the pipe and swallow the wakes.
 WAKE="$(getconf DARWIN_USER_TEMP_DIR)dots-tunnels.wake"
 LOG="$HOME/Library/Logs/dots/tunnels.log"
-# The workload, by its command line, which the verbs' lack.
-WORKLOAD='server/tunnels\.sh$'
 # TEMPORARY, for the rollout from dots main of 2026-11, delete once every mini
 # runs this script (no ~/.config/dots/running/tunnels.pid on any): the
 # workload from before it wrote its pid there, and in place of the state, the
@@ -55,9 +53,14 @@ usage() {
     exit 1
 }
 
+# Whether workloads.sh runs NAME, the tunnels workload itself by default.
+runs() {
+    "$SERVER_DIR/workloads.sh" pid "${1:-tunnels}" >/dev/null
+}
+
 # The workload's state, while it runs, as it last recorded it.
 recorded() {
-    [ -r "$STATE_FILE" ] && pgrep -qf "$WORKLOAD" && cat "$STATE_FILE"
+    [ -r "$STATE_FILE" ] && runs && cat "$STATE_FILE"
 }
 
 # Wake the workload, if it runs. Opened for reading too, so it never blocks,
@@ -71,7 +74,7 @@ wake() {
 # records each second.)
 fresh_state() {
     local before
-    pgrep -qf "$WORKLOAD" || return 1
+    runs || return 1
     [ -p "$WAKE" ] || { recorded; return; }
     before="$(stat -f %Fm "$STATE_FILE" 2>/dev/null || true)"
     wake
@@ -150,7 +153,7 @@ case "${1:-}" in
         (umask 077 && printf '%s' "$tokens" > "$TOKEN_FILE.new" && mv "$TOKEN_FILE.new" "$TOKEN_FILE")
         # Not running, as while the mini is stopped or benching: it takes them
         # when it starts.
-        pgrep -qf "$WORKLOAD" || exit 0
+        runs || exit 0
         wake
         if old_workload; then # (TEMPORARY, with OLD_PID_FILE.)
             sum="$(shasum "$TOKEN_FILE" | cut -d ' ' -f 1)"
@@ -197,8 +200,7 @@ command -v cloudflared >/dev/null || {
 }
 
 backends_running() {
-    pgrep -x bitcoind >/dev/null &&
-        pgrep -x bitviewd >/dev/null
+    runs bitcoind && runs bitviewd
 }
 
 # Whether Bitview answers, on the port the tunnels route to.

@@ -195,12 +195,18 @@ ship stop tunnels bitviewd    # stop some; start brings them back
 | `bitviewd` | `server/bitview.sh` |
 | `tunnels` | `server/tunnels.sh` |
 
-`start` starts Bitcoin Core and waits for its RPC, then starts Bitview and
-the tunnels, which wait in their block until Bitview reaches the
-tip. It leaves a workload that already runs alone, wherever it runs, and
-replaces the block a stopped one left with its last output. `stop` sends each
-workload TERM and waits until it has shut down, which can take Bitcoin Core
-minutes.
+`start` starts Bitcoin Core, Bitview and the tunnels and returns: Bitview
+waits in its block for Core's RPC, and the tunnels in theirs until Bitview
+reaches the tip. It leaves a workload that already runs alone, and replaces the
+block a stopped one left with its last output. `stop` sends each workload TERM
+and waits until it has shut down, which can take Bitcoin Core minutes; after 30
+it fails and leaves the mini as it is, to be looked at: the workload ends when
+it ends, and nothing starts it again but `ship start`, an update or a reboot.
+A workload is the child of its loop, `workloads.sh supervise NAME`, which holds
+a lock on `~/.config/dots/running/NAME.loop` while it lives and records there
+its pid and the child's; `workloads.sh pid NAME` is the one answer to whether
+it runs, for status, the tunnels, audits and install alike, so a process of the
+same name started otherwise (a seat's own `bitviewd`) counts for nothing.
 
 A workload that fails is not restarted, since a crash is to be looked at: its
 exit is logged in `~/Library/Logs/dots/crashes.log`, with the end of its output

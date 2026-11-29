@@ -41,11 +41,14 @@ pid=''
 while [ $# -gt 0 ]; do [ "$1" != -p ] || pid="$2"; shift; done
 printf 'p%s\nf3\nn127.0.0.1:%s\n' "$pid" $((20000 + pid % 1000))
 EOF
-# The servers run unless $TMP/down exists.
-cat > "$TMP/bin/pgrep" <<EOF
+# workloads.sh pid: the servers run unless $TMP/down exists, the workload
+# while it does.
+cat > "$TMP/server/workloads.sh" <<EOF
 #!/bin/bash
-case "\$*" in "-x bitcoind" | "-x bitviewd") [ ! -e "$TMP/down" ]; exit ;; esac
-exec /usr/bin/pgrep "\$@"
+case "\$2" in
+    tunnels) exec /usr/bin/pgrep -f "$TMP/server/tunnels\\.sh\$" ;;
+    *) [ ! -e "$TMP/down" ] || exit 2; echo 1 ;;
+esac
 EOF
 # Only the stand-ins: this Mac's own cloudflared is not the test's.
 printf '#!/bin/bash\nexec /usr/bin/pkill -f "%s/bin/cloudflared"\n' "$TMP" > "$TMP/bin/pkill"

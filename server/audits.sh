@@ -69,7 +69,7 @@ case "$#:${1:-}" in
         ;;
     1:place)
         # The managed bitviewd, not a seat's own of the same name.
-        if "$(dirname "$0")/workloads.sh" running bitviewd; then
+        if "$(dirname "$0")/workloads.sh" pid bitviewd >/dev/null; then
             echo "bitviewd runs: its store can't take an import now" >&2
             exit 1
         fi

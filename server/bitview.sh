@@ -22,6 +22,16 @@ source "$(dirname "$0")/external.sh"
 
 mkdir -p "$EXTERNAL_VOLUME/bitview"
 
+# Bitview needs Bitcoin Core's RPC, which answers once its index is loaded. It
+# waits here, in its block, so workloads.sh start never does, and starts
+# whenever Core does.
+if ! bitcoin-cli -datadir="$EXTERNAL_VOLUME/bitcoin" getblockcount >/dev/null 2>&1; then
+    echo "Waiting for Bitcoin Core's RPC..."
+    until bitcoin-cli -datadir="$EXTERNAL_VOLUME/bitcoin" getblockcount >/dev/null 2>&1; do
+        sleep 2
+    done
+fi
+
 # This mini's own address, SERVER.bitview.space, which fleet update writes.
 public_url="$(cat ~/.config/dots/public-url 2>/dev/null || true)"
 

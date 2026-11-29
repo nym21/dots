@@ -25,12 +25,19 @@ esac
 
 source "$SERVER_DIR/crate.sh"
 
+# Each workload as workloads.sh runs it; gone, those no loop will start again.
 workloads=0
 down=''
-for name in bitcoind bitviewd; do
-    if pgrep -x "$name" >/dev/null; then workloads=$((workloads + 1)); else down="$down $name"; fi
+gone=''
+for name in bitcoind bitviewd tunnels; do
+    status=0
+    "$SERVER_DIR/workloads.sh" pid "$name" >/dev/null || status=$?
+    case "$status" in
+        0) workloads=$((workloads + 1)) ;;
+        2) down="$down $name" gone="$gone $name" ;;
+        *) down="$down $name" ;;
+    esac
 done
-if pgrep -qf 'server/tunnels\.sh$'; then workloads=$((workloads + 1)); else down="$down tunnels"; fi
 
 # The tunnels fleet gave this mini, and how many of them are ready.
 state="$("$SERVER_DIR/tunnels.sh" state)"
@@ -53,8 +60,7 @@ if [ "$check" -eq 1 ]; then
     fi
     # A crashed workload's supervisor ends, and it stays down until ship start.
     booted="$(date -r "$(sysctl -n kern.boottime | sed -E 's/^[{] sec = ([0-9]+),.*/\1/')" +%Y-%m-%dT%H:%M:%S)"
-    for name in $down; do
-        pgrep -f "server/workloads.sh supervise $name\$" >/dev/null && continue
+    for name in $gone; do
         if awk -v since="$booted" -v name="$name" '$1 >= since && $2 == name { found = 1 } END { exit !found }' \
             "$CRASH_LOG" 2>/dev/null; then
             exit 2
@@ -73,7 +79,7 @@ short() {
 }
 installed="$(installed_build bitviewd | short || true)"
 running=''
-! pgrep -x bitviewd >/dev/null || running="$(short 2>/dev/null < "$RUNNING_DIR/bitviewd" || true)"
+case " $down " in *" bitviewd "*) ;; *) running="$(short 2>/dev/null < "$RUNNING_DIR/bitviewd" || true)" ;; esac
 version="${running:-$installed}"
 if [ -n "$running" ] && [ "$running" != "$installed" ]; then
     version="running $running, installed ${installed:-none} (restart pending)"
