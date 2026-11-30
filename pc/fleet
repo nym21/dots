@@ -1596,7 +1596,7 @@ status() {
             pin="$(resolve next 2>/dev/null)" || continue
         fi
         behind="$(entries "$@" | awk -v role="$role" '$2 == role { print $1 }' | while read -r server; do
-            answered "$server" && ! at_pin "$server" "$pin" && echo "$server"; done | xargs)"
+            if answered "$server" && ! at_pin "$server" "$pin"; then echo "$server"; fi; done | xargs)"
         [ -z "$behind" ] || echo "$role has ${pin:0:8}, which $behind do not run; run fleet update"
     done
 }
