@@ -92,10 +92,12 @@ fi
 macos="$(sw_vers -productVersion)"
 waiting="$(cat "$HOME/.config/dots/macos-downloaded" 2>/dev/null || true)"
 [ "$waiting" != "$macos" ] || waiting=''
-printf '%s %s, workloads %s/3%s%s, tunnels %s %s/%s ready, %s behind, %s free, macOS %s%s, Rex %s, dots %s\n' \
+# Bitcoin Core's installed version, as `bitcoind --version` names it: v32.1.0.
+core="$(bitcoind --version 2>/dev/null | awk 'NR == 1 { for (i = 1; i <= NF; i++) if ($i ~ /^v[0-9]/) { print $i; exit } }')"
+printf '%s %s, workloads %s/3%s%s, tunnels %s %s/%s ready, %s behind, %s free, macOS %s%s, Core %s, Rex %s, dots %s\n' \
     "${mode:-no mode}" "${version:-}" "$workloads" "${down:+ (down:$down)}" "${crashed:+, crashes $crashed}" \
     "${names:-none}" "$ready" "$(wc -w <<< "$names" | tr -d ' ')" \
     "${behind:-?}" "$(df -h /Volumes/External 2>/dev/null | awk 'NR == 2 { print $4 }')" \
-    "$macos" "${waiting:+ ($waiting downloaded)}" \
+    "$macos" "${waiting:+ ($waiting downloaded)}" "${core:-none}" \
     "$(rex --autostart=false server status 2>/dev/null | awk '$1 == "version:" { print $2; exit }')" \
     "$(git -C "$SERVER_DIR/.." log -1 --format=%h)"

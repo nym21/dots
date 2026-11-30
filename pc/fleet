@@ -71,6 +71,8 @@ JOB='~/Developer/dots/server/job.sh'
 # shellcheck disable=SC2088
 TAILSCALE_SH='~/Developer/dots/shared/tailscale.sh'
 # shellcheck disable=SC2088
+UPDATES_OFF='~/Developer/dots/server/updates-off.sh'
+# shellcheck disable=SC2088
 TUNNELS_SH='~/Developer/dots/server/tunnels.sh'
 # shellcheck disable=SC2088
 AUDITS_SH='~/Developer/dots/server/audits.sh'
@@ -1064,7 +1066,27 @@ update_server() {
     wait_updated "$server"
     update_tailscaled "$server"
     [ -z "$macos" ] || update_macos "$server"
+    updates_off "$server"
     converge
+}
+
+# Turn macOS's automatic updates off on SERVER where a key is on, as setup does
+# and a macOS update can undo, with its password lent it, as a job of its own.
+# A server without its password counts as not updated.
+updates_off() {
+    local server="$1" status=0
+    on "$server" "$UPDATES_OFF --check" 2>/dev/null || status=$?
+    [ "$status" -eq 1 ] || return 0
+    if ! grep -qx "$server" "$work/checked" 2>/dev/null; then
+        echo "$server: macOS's automatic updates wait for its password, which fleet init gives, to be turned off." >&2
+        incomplete=1
+        return 0
+    fi
+    echo "== $server: macOS's automatic updates off"
+    if ! lend_password "$server" || ! detach "$server" "$UPDATES_OFF" || ! follow_job "$server"; then
+        echo "$server: macOS's automatic updates are still on; see above." >&2
+        incomplete=1
+    fi
 }
 
 # Wait until SERVER serves again after its update. Serving is not enough: it

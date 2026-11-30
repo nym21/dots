@@ -77,6 +77,9 @@ done
 # Keep the machine reachable while allowing the display to sleep.
 sudo pmset -a sleep 0 disksleep 0 displaysleep 10 autorestart 1
 
+# macOS installs and restarts nothing by itself: fleet update brings its updates.
+"$ROLE_DIR/updates-off.sh"
+
 # Disable unused sharing features through their supported controls.
 sudo systemsetup -setremoteappleevents off
 sudo launchctl disable system/com.apple.smbd
