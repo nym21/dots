@@ -117,7 +117,7 @@ case "$ROLE" in
     pc)
         merge_agent_settings
         update_cargo_hawk
-        install_fleet_auto
+        install_fleet_health
         install_cf
         ;;
     server)

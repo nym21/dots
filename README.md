@@ -105,7 +105,7 @@ fleet shutdown # On the workstation: turn the servers off, cleanly, in turn.
 fleet tunnels  # On the workstation: give the servers their roles' tunnels, updating nothing.
 fleet log      # On the workstation: how many servers each tunnel had, and when below its floor.
 fleet purge    # On the workstation: purge Cloudflare's cache of the servers' hostnames.
-fleet auto     # Run hourly by a LaunchAgent: fleet update, when this Mac can.
+fleet health   # Run hourly by a LaunchAgent: log and report what fails, changing nothing.
 ```
 
 `ship update` pulls this repository and runs the version pulled. It installs
@@ -155,7 +155,7 @@ never asks: it checks each server's first, and one missing or no longer right
 goes without those two jobs, saying to run `fleet init`, a refused one not
 tried again until `fleet init` keeps another, so a changed password costs the
 server one failed attempt rather than one an hour, and the run ends
-failing, which `fleet auto` notifies; `ship status` lists `fleet init` while
+failing; `ship status` lists `fleet init` while
 one is not kept. Just before such a job, `fleet` writes the password to the
 server's `~/.config/dots/password`, readable by `mini` alone, and the job,
 through `shared/lent.sh`, reads it and deletes it at once, so it is on disk for
@@ -212,7 +212,7 @@ stopped at any moment and run again starts from there, with nothing to resume.
 A server that does not answer is left as it is, as what it holds is unknown,
 never nothing. A run stopped between a tunnel's gain and its drop, which only
 killing it does, leaves the tunnel on the servers leaving it too until the next
-run: one by hand, or `fleet auto`'s next hour.
+run of `fleet update` or `fleet tunnels`.
 
 `fleet tunnels` gives the servers their roles' tunnels now and updates
 nothing, as a swap due, or after an outage: the servers gaining a tunnel take
@@ -249,9 +249,8 @@ lock refuses a prod server. Every `fleet` command that changes a server
 (`update`, `restart`, `reboot`, `shutdown`, `tunnels`) takes its lock, as
 `fleet-auto`, before it builds on it, restarts it or swaps it to prod, and
 keeps it until the run ends, so no timed work starts on a server fleet is
-changing. `fleet auto` waits up to 50 minutes for it, a run by hand a second;
-then the run stops with status 4, naming the holder, which `fleet auto` takes
-as its hour skipped. `--force` goes on over a hold, as when the holder runs
+changing. A run waits a second for it, then stops with status 4, naming the
+holder. `--force` goes on over a hold, as when the holder runs
 fleet on its own server (`fleet reboot --force m6-2` before a bench). A held
 server that needs no new build is left alone, and a group with a held server
 never takes prod. A release
@@ -344,21 +343,14 @@ the connection fares, while `fleet` follows its output and, after a lost
 connection, takes it up again, one job at a time on each server, a later one
 waiting for an earlier one, as of a run cut short.
 
-`fleet auto`, which a LaunchAgent that setup and `ship update` install runs
-hourly, runs `fleet update` without a terminal, when this Mac is on power and
-a server answers, from a copy of origin's `main` it owns in
-`~/.local/state/dots-auto`, the commit the servers pull: what this checkout
-holds (another branch, changes not committed or pushed) neither stops nor
-changes it, and the copy keeps fleet's state where the checkout does (`STATE_DIR`,
-the logs, `pc/.tunnels` linked in). To keep it off a server, hold it (see
-[Holds](#holds)). That one check brings the next group a new
-`next` commit within the hour, prod a promoted one by a swap, and the next
-group Homebrew, Rust, Rex, cloudflared, Bitcoin Core, Tailscale, and macOS's
-updates, major upgrades included, which a prod server gets once it is next; a run with nothing new
-restarts nothing. A closed or travelling Mac skips its hours, and the next one
-it is open for catches up. It leaves alone a server that does not serve, while
-the others update: for the hour when it is held for timed work, catching up or
-updating, and to be looked at when it crashed, stopped or does not answer.
+Nothing updates the servers by itself: the next group's servers install what
+a release gives them (its pin) or a `fleet update` by hand, and with it
+Homebrew, Rust, Rex, cloudflared, Bitcoin Core, Tailscale, and macOS's
+updates, major upgrades included, which a prod server gets once it is next.
+An hourly install of `next`'s newest commit only collided with the releases
+and benches those servers are for: on 2026-11-30 one started a full reindex
+under a release. `fleet tunnels`, which a promotion runs, makes the swap and
+tells search engines which pages the new prod version changed.
 `fleet reboot [SERVER...]` and `fleet shutdown [SERVER...]` restart or turn
 off the Macs themselves, one at a time, each as a job with its password lent:
 `server/power.sh`, which is `ship reboot` and `ship shutdown` there, stops the
@@ -368,19 +360,17 @@ update; rebooted, the next goes once it serves again and has its tunnels back,
 or, one that wasn't serving, as a mini benching, once it answers on a new boot. A
 fresh boot before a benchmark keeps runs comparable.
 
-One `fleet update`, `restart`, `reboot` or `shutdown` runs at a time: another stops at once,
-and an hourly run skips its turn. It keeps the Mac awake meanwhile, and logs to
-`~/Library/Logs/fleet-auto.log` each line of a run with its time, why it skipped
-an hour, and each hour, while an update runs too, one health line: what each
-server does (serving, catching up, held by whom, updating, crashed, not serving
-or unreachable) and how many serve each role's tunnel against its floor.
+One `fleet update`, `restart`, `reboot` or `shutdown` runs at a time: another stops at once.
+`fleet health`, which a LaunchAgent that setup and `ship update` install runs
+hourly, logs to `~/Library/Logs/fleet-health.log` one line: what each server
+does (serving, catching up, held by whom, updating, crashed, not serving or
+unreachable) and how many serve prod's tunnel against its floor.
 A failure that lasts 3 hours reaches the owner: prod's tunnel below its floor,
 as when one of its servers fails, by one text (brain's `ping --now`) at
-its start and one when it recovers; anything else, a server failing, an update
-failing, or running past a day, by one line in brain's
+its start and one when it recovers; a server failing by one line in brain's
 `todo/dots.md`, kept while it lasts. Held and catching up are no failures, and
 nothing is kept while no server answers, as when this Mac is offline.
-`ship status` says when none succeeded for over 3 days.
+`ship status` says when none ran for over 3 days.
 
 ### Status and alerts
 

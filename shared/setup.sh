@@ -170,18 +170,19 @@ missing_steps() {
     [ -z "$password" ] || missing="$missing, a server's password"
     [ -z "$forward" ] || missing="$missing, the Rex app's forward to a server"
     [ -z "$missing" ] || echo "Run fleet init; missing: ${missing#, }."
-    last="$(cat "$FLEET_AUTO_STAMP" 2>/dev/null || date +%s)"
+    last="$(cat "$FLEET_HEALTH_STAMP" 2>/dev/null || date +%s)"
     if [ $(($(date +%s) - last)) -gt $((3 * 86400)) ]; then
-        echo "fleet auto has not completed a fleet update for over 3 days: leave this Mac on power, with the servers in reach; ~/Library/Logs/fleet-auto.log says why."
+        echo "fleet health has not checked the servers for over 3 days: keep them in this Mac's reach; ~/Library/Logs/fleet-health.log says why."
     fi
 }
 
-# When a fleet update that fleet auto ran last succeeded.
-FLEET_AUTO_STAMP="$HOME/Library/Application Support/dots/fleet-auto"
+# When fleet health last checked the servers.
+FLEET_HEALTH_STAMP="$HOME/Library/Application Support/dots/fleet-health"
 
-# fleet auto, as a LaunchAgent that runs it, and so fleet update, hourly.
-install_fleet_auto() {
-    local label=com.local.fleet-auto plist="$HOME/Library/LaunchAgents/com.local.fleet-auto.plist" tmp
+# fleet health, as a LaunchAgent that runs it hourly, in place of fleet auto's,
+# which ran fleet update hourly.
+install_fleet_health() {
+    local label=com.local.fleet-health plist="$HOME/Library/LaunchAgents/com.local.fleet-health.plist" tmp old=com.local.fleet-auto
     tmp="$(mktemp)"
     cat > "$tmp" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -193,7 +194,7 @@ install_fleet_auto() {
     <key>ProgramArguments</key>
     <array>
         <string>$HOME/.local/bin/fleet</string>
-        <string>auto</string>
+        <string>health</string>
     </array>
     <key>EnvironmentVariables</key>
     <dict>
@@ -203,23 +204,25 @@ install_fleet_auto() {
     <key>StartInterval</key>
     <integer>3600</integer>
     <key>StandardOutPath</key>
-    <string>$HOME/Library/Logs/fleet-auto.log</string>
+    <string>$HOME/Library/Logs/fleet-health.log</string>
     <key>StandardErrorPath</key>
-    <string>$HOME/Library/Logs/fleet-auto.log</string>
+    <string>$HOME/Library/Logs/fleet-health.log</string>
 </dict>
 </plist>
 PLIST
-    if cmp -s "$tmp" "$plist"; then
+    if cmp -s "$tmp" "$plist" && [ ! -e "$HOME/Library/LaunchAgents/$old.plist" ]; then
         rm -f "$tmp"
         return 0
     fi
-    # Reloading the agent would end a run of fleet's, mid-update.
+    # Reloading either agent would end a run of fleet's, mid-update.
     if kill -0 "$(cat "$HOME/Library/Application Support/dots/fleet.lock/pid" 2>/dev/null)" 2>/dev/null; then
         rm -f "$tmp"
         echo "fleet runs, so its LaunchAgent changes at the next ship update."
         return 0
     fi
     mkdir -p "$(dirname "$plist")"
+    launchctl bootout "gui/$(id -u)/$old" 2>/dev/null || true
+    rm -f "$HOME/Library/LaunchAgents/$old.plist"
     launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
     mv "$tmp" "$plist"
     launchctl bootstrap "gui/$(id -u)" "$plist"

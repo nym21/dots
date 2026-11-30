@@ -29,7 +29,7 @@ set -euo pipefail
 #                              a day ago by default, at each change, the fewest,
 #                              and when below its floor, from their tunnels.log
 #   fleet purge [SERVER...]    purge Cloudflare's cache of the servers' hostnames
-#   fleet auto                 fleet update, hourly, when this Mac can
+#   fleet health               log and report what fails, hourly, changing nothing
 #
 # update, restart, reboot, shutdown and tunnels take brain's lock for timed
 # work on each server before they change it, and stop at one someone holds,
@@ -90,8 +90,8 @@ DOMAIN=bitview.space
 SITE=http://localhost:3110
 export CF_QUIET=1
 # Where fleet keeps its state, which a cache cleaner leaves alone: the lock,
-# the tunnel cache records, the last swap's time, and fleet auto's last
-# success and failing streaks.
+# the tunnel cache records, the last swap's time, and fleet health's last
+# check and failing streaks.
 STATE_DIR="$HOME/Library/Application Support/dots"
 PURGED="$STATE_DIR/purged"
 SWAPPED="$STATE_DIR/swapped"
@@ -112,7 +112,7 @@ cf() {
 }
 
 usage() {
-    echo "Usage: fleet init | status | update | restart | reboot | shutdown [--force] [SERVER...] | purge [SERVER...] | role [SERVER] | tunnels [--force] | rotate TUNNEL... | log [SINCE] | auto" >&2
+    echo "Usage: fleet init | status | update | restart | reboot | shutdown [--force] [SERVER...] | purge [SERVER...] | role [SERVER] | tunnels [--force] | rotate TUNNEL... | log [SINCE] | health" >&2
     exit 1
 }
 
@@ -363,7 +363,7 @@ holder() {
 
 # What SERVER does now: serving; catching up, its tunnels serving, Bitview
 # short of the tip; or, serving neither, held by HOLDER, for timed work, as a
-# bench; updating, held by fleet auto; or crashed, a workload staying down,
+# bench; updating, held by a fleet run; or crashed, a workload staying down,
 # not serving, or unreachable, the three that fail.
 look() {
     local code=0 by
@@ -1150,10 +1150,10 @@ purge() {
 }
 
 # One fleet update or restart at a time, as two would take servers down at
-# once: another stops with status 3, which fleet auto takes as its hour
-# skipped. A lock is held while its process lives, since this Mac last
-# started, as a later boot's process may have its number, or for its first
-# minute, before the process writes itself in; another is taken over.
+# once: another stops with status 3. A lock is held while its process
+# lives, since this Mac last started, as a later boot's process may have its
+# number, or for its first minute, before the process writes itself in;
+# another is taken over.
 LOCK="$STATE_DIR/fleet.lock"
 lock() {
     local booted taken
@@ -1180,21 +1180,19 @@ locked=''
 # change: brain's lock for timed work on each SERVER... that has one, taken as
 # fleet-auto until this run ends (-p, kill -9 included; unhold releases it
 # sooner), so fleet never builds on, restarts or swaps to a server someone
-# times, nor does timed work start on one fleet is changing. fleet auto waits
-# up to 50 minutes for it, a run by hand a second; then the run stops with
-# status 4, naming the holder, which fleet auto takes as its hour skipped.
+# times, nor does timed work start on one fleet is changing. It waits a
+# second for it; then the run stops with status 4, naming the holder.
 # --force skips the gate, as for the holder running fleet on its own server. A
 # server FLEET_HOLDER holds is fleet's to change as if it took it, and counts as
 # free for a swap: a release holds next from its update until its swap, so no
 # one waiting in the line takes a server between the two.
 hold() {
-    local server wait=1
+    local server
     [ -z "${force:-}" ] || return 0
-    [ -z "${FLEET_AUTO:-}" ] || wait=3000
     for server; do
         if [ ! -x "$LOCKS/$server-lock" ] || grep -qx "$server" "$work/held" 2>/dev/null ||
             { [ -n "${FLEET_HOLDER:-}" ] && [ "$(holder "$server")" = "$FLEET_HOLDER" ]; }; then continue; fi
-        if ! "$LOCKS/$server-lock" take fleet-auto "$wait" -p $$ >/dev/null; then
+        if ! "$LOCKS/$server-lock" take fleet-auto 1 -p $$ >/dev/null; then
             echo "$server is held for timed work ($("$LOCKS/$server-lock" status | head -1)); stopping here (--force goes on over it)." >&2
             exit 4
         fi
@@ -1248,7 +1246,7 @@ announce_pages() {
 }
 
 update() {
-    local server tunnel kept='' pin state
+    local server tunnel kept='' pin
     lock
     cf_logged_in
     fetch_tokens
@@ -1284,14 +1282,6 @@ update() {
             [ "$#" -eq 0 ] || echo "$server serves prod, so it updates once it is next."
         elif [ -z "$pin" ]; then
             :
-        # fleet auto leaves alone a server that does not serve: for the hour
-        # when it is held, catching up or updating; to be looked at when it
-        # crashed, stopped or does not answer, which health reports.
-        elif [ -n "${FLEET_AUTO:-}" ] && state="$(look "$server")" && [ "$state" != serving ]; then
-            case "$state" in
-                crashed | 'not serving' | unreachable) leave "$server" "$server is $state" ;;
-                *) echo "$server is $state: left alone this hour." ;;
-            esac
         elif [ -z "${force:-}" ] && at_pin "$server" "$pin" && held "$server"; then
             echo "$server is held for timed work and has its version: left alone."
         else
@@ -1433,6 +1423,7 @@ retunnel() {
     settled
     [ -z "$incomplete" ] || exit 1
     echo "Every server has its tunnels."
+    announce_pages
 }
 
 # The connectors Cloudflare has connected for the tunnel ID, a line each.
@@ -1731,23 +1722,18 @@ init() {
     "$PC_DIR/trex"
 }
 
-# Run fleet update, hourly, from its LaunchAgent: the one check, which brings
-# the servers the newest release or commit of their mode, and Homebrew, Rust,
-# Rex, cloudflared, and macOS's updates; a run with nothing new restarts
-# nothing. It is this Mac's one hourly job, so it checks the servers too
-# (health), whatever it skips, and hourly while an update runs. Only on power,
-# with this Mac's dots exactly origin's main, which the servers pull, and with
-# a server in reach, so a closed or travelling Mac skips its hours, and the
-# next one it is open for catches up. It keeps the Mac awake meanwhile, logs
-# each check and why it skips an hour; ship status says when none succeeded
-# for over 3 days.
+# fleet health, hourly from its LaunchAgent: what each server does and how
+# many serve prod's tunnel against its floor, logged, kept and reported. It
+# changes nothing: the next group's servers install what a release or a run
+# by hand gives them, so no hourly install lands on a mini a release or a
+# bench is using. ship status says when no check succeeded for over 3 days.
 #
 # What fails reaches the owner once it has lasted $persist, as a server
 # restarting or recomputing for an hour is no news. Prod's tunnel below its
 # floor of servers serving, as when one of its servers fails, is texted once
 # (brain's ping --now) and once more when it recovers; any other
 # failure is one line in brain's todo/dots.md while it lasts. Each subject
-# failing (server.SERVER, ROLE.TUNNEL, update) keeps when it began and what
+# failing (server.SERVER, prod.TUNNEL) keeps when it began and what
 # it is now in $FAILING/SUBJECT, and SUBJECT.texted once texted:
 #   fails, no streak                -> its streak begins
 #   fails, under $persist           -> what it is now is kept, nothing said
@@ -1795,7 +1781,7 @@ report() {
         [ $(($(date +%s) - since)) -ge "$persist" ] || continue
         what="$what, since $(date -r "$since" '+%-d %b %H:%M')"
         if [ "${subject#prod.}" != "$subject" ]; then
-            if [ ! -e "$file.texted" ] && text "fleet: $what. See ~/Library/Logs/fleet-auto.log on the Mac."; then
+            if [ ! -e "$file.texted" ] && text "fleet: $what. See ~/Library/Logs/fleet-health.log on the Mac."; then
                 echo "$what" > "$file.texted"
             fi
         else
@@ -1808,7 +1794,7 @@ report() {
 # Keep brain's one TODO line on what fails, LINE, or none when it is empty,
 # just under the file's heading, as t3-release-watch keeps its own.
 todo_line() {
-    local marker='- **Fleet failing** (fleet-auto):' new
+    local marker='- **Fleet failing** (fleet health):' new
     if [ ! -f "$TODO" ]; then
         [ -z "$1" ] || echo "$(stamp) $TODO is missing, so this goes unsaid there: $1"
         return 0
@@ -1817,7 +1803,7 @@ todo_line() {
         index($0, marker) == 1 { next }
         { print; n++ }
         $0 == "# dots: open items" { at = n + 1 }
-        n == at && line != "" { print marker " " line ". See ~/Library/Logs/fleet-auto.log."; at = -1 }
+        n == at && line != "" { print marker " " line ". See ~/Library/Logs/fleet-health.log."; at = -1 }
         END { if (line != "" && at != -1) exit 1 }' "$TODO")" || {
         echo "$(stamp) $TODO has no heading # dots: open items, so this goes unsaid there: $1"
         return 0
@@ -1869,91 +1855,17 @@ health() {
     report
 }
 
-# fleet auto runs from a copy of origin's main it owns, the commit the
-# servers pull, so nothing in this checkout (a branch, changes not committed
-# or pushed) stops or changes what it deploys; to keep it off a server, hold
-# the server. The copy reads fleet's state where this checkout does: the
-# absolute STATE_DIR, LOCKS and logs, and pc/.tunnels, git-ignored, linked in.
-# A new commit's copy replaces the old by a rename, never in place, as bash
-# reads a running script as it goes.
-AUTO_COPY="$HOME/.local/state/dots-auto"
-own_copy() {
-    local dots commit new="$AUTO_COPY.new"
-    dots="$(dirname "$PC_DIR")"
-    # Chained, as its caller's || turns set -e off here.
-    git -C "$dots" fetch -q origin main && commit="$(git -C "$dots" rev-parse origin/main)" || return 1
-    [ "$(cat "$AUTO_COPY/.commit" 2>/dev/null)" != "$commit" ] || return 0
-    rm -rf "$new" && mkdir -p "$new" &&
-        git -C "$dots" archive "$commit" | tar -x -C "$new" &&
-        ln -s "$PC_DIR/.tunnels" "$new/pc/.tunnels" &&
-        echo "$commit" > "$new/.commit" &&
-        rm -rf "$AUTO_COPY" && mv "$new" "$AUTO_COPY"
-}
-
-auto() {
-    local log="$HOME/Library/Logs/fleet-auto.log" silent='' pid long='' checked status=0
-    # The copy knows itself by the commit it records, whatever path leads to it.
-    if [ ! -e "$PC_DIR/../.commit" ]; then
-        # A fetch that fails, as offline, runs the copy it has.
-        own_copy || echo "$(stamp) no new copy of origin's main: running $(cat "$AUTO_COPY/.commit" 2>/dev/null || echo 'no copy')"
-        exec "$AUTO_COPY/pc/fleet" auto
-    fi
-    # Its log keeps the last 5 to 10 MB, cut in place, as launchd writes this
-    # run's output to the file it opened.
+# Health and its report, its log keeping the last 5 to 10 MB, cut in place,
+# as launchd writes this run's output to the file it opened.
+watch() {
+    local log="$HOME/Library/Logs/fleet-health.log"
     if [ "$(stat -f %z "$log" 2>/dev/null || echo 0)" -gt 10485760 ]; then
         tail -c 5242880 "$log" > "$log.new" && cat "$log.new" > "$log"
         rm -f "$log.new"
     fi
-    health || silent=1
-    checked="$SECONDS"
-    if ! pmset -g batt | grep -q "'AC Power'"; then
-        echo "$(stamp) skipped: on battery"
-        return 0
-    fi
-    # Any server in reach, as one down leaves only its group alone.
-    if [ -n "$silent" ]; then
-        echo "$(stamp) skipped: no server answers"
-        return 0
-    fi
-    echo "== $(stamp) fleet update"
-    # Watched from here, as launchd starts no other hour's run while this one
-    # runs: health hourly, as a wait may take 12 hours, and a run past a day
-    # fails, as when it hangs. Each line it prints is logged with its time, so
-    # how long a step took, as a server alone on a tunnel, reads from the log.
-    FLEET_AUTO=1 caffeinate -i "$0" update </dev/null \
-        > >(while IFS= read -r line; do printf '%s %s\n' "$(date +%T)" "$line"; done) 2>&1 &
-    pid=$!
-    while kill -0 "$pid" 2>/dev/null; do
-        if [ -z "$long" ] && [ "$SECONDS" -ge 86400 ]; then
-            failing update "fleet update has run for over a day"
-            long=1
-        fi
-        if [ $((SECONDS - checked)) -ge 3600 ]; then
-            health || true
-            checked="$SECONDS"
-        fi
-        sleep 60
-    done
-    wait "$pid" || status=$?
-    case "$status" in
-        0)
-            mkdir -p "$STATE_DIR"
-            date +%s > "$STATE_DIR/fleet-auto"
-            fine update
-            ;;
-        # Another run holds the lock, as one by hand, or a server it would
-        # build on, restart or swap to stayed held for timed work (hold), as
-        # during a bench: this hour's turn.
-        3) echo "$(stamp) skipped: another fleet update or restart runs" ;;
-        4) echo "$(stamp) skipped: a server stayed held for timed work for 50 minutes" ;;
-        # A server or tunnel not ready, which health follows.
-        5) fine update ;;
-        *)
-            failing update "fleet update failed (status $status)"
-            report
-            return 1
-            ;;
-    esac
+    health || return 0
+    mkdir -p "$STATE_DIR"
+    date +%s > "$STATE_DIR/fleet-health"
     report
 }
 
@@ -1997,9 +1909,9 @@ case "$command" in
         roles
         if [ "$#" -eq 1 ]; then role_of "$1"; else awk '{ print $1, $2 }' "$work/conf"; fi
         ;;
-    auto)
+    health)
         [ "$#" -eq 0 ] || usage
-        auto
+        watch
         ;;
     purge)
         cf_logged_in

@@ -13,7 +13,7 @@ source "$(dirname "$0")/../shared/setup.sh"
 shared_setup
 
 update_cargo_hawk
-install_fleet_auto
+install_fleet_health
 
 # --- Agents ---
 echo "Merging Codex and Claude Code settings..."
@@ -49,7 +49,7 @@ if [ -d ~/.t3/userdata ]; then
 fi
 
 # This Mac never sleeps, on battery or with its lid closed too, so T3 and its
-# agents, fleet auto, the node and the tunnels keep running; no deep sleep or
+# agents, fleet health, the node and the tunnels keep running; no deep sleep or
 # Power Nap wakes either. Its display stays on with no screen saver, so the
 # screen never locks, which iPhone Mirroring's automatic sign-in needs: with
 # the lid closed, an attached display (an HDMI dummy) keeps it on.
