@@ -41,6 +41,12 @@
 # profile of it (a cold build). Cargo's own locks, taken without waiting,
 # prove no other build holds a profile; one in use is left and named.
 #
+# That prune sees only the target a build takes, so idle ones kept 250 GiB
+# while the disk fell to 55 (2026-11-30). `cargo --one-cargo-prune BELOW_GIB
+# HARD_GIB TARGET...` (disk-tidy's) runs the same prune on each target in turn,
+# with those two limits, waiting for each delete so the next reads the space it
+# freed.
+#
 # States x events for that prune:
 #   another build holds the profile   -> left, named on stderr and in the log
 #   a build starts during the move    -> it waits on Cargo's lock, then
@@ -51,6 +57,7 @@
 #   the rm outlives the build         -> fine: it is detached and holds no
 #                                        lock pipe, so the cargo lock frees
 #   df fails                          -> warned, no prune, the build runs
+#   an idle prune's rm fails          -> exits non-zero, naming the target
 real="$HOME/.cargo/bin/cargo"
 self=/opt/homebrew/bin/cargo
 lock="$HOME/Developer/brain/bin/lock"
@@ -107,6 +114,7 @@ fi
 # 27 min (2026-11-18).
 sub=
 skip=
+if [ "${1:-}" = --one-cargo-prune ]; then sub=prune-idle; shift; fi
 if [ "${1:-}" = --one-cargo-hold ]; then
     shift
     if [ -n "${ONE_CARGO_HELD:-}" ]; then exec "$@"; fi
@@ -217,15 +225,15 @@ exec /usr/bin/perl -e '
     # Profiles are renamed aside to .drop-* under Cargo locks, then a detached rm deletes them so the build need not
     # wait; see the header.
     sub prune {
-        my ($target) = @_;
+        my ($target, $below, $hard, $wait) = @_;
         open(my $df, "-|", "/bin/df", "-k", $target) or return warn "one-cargo: df: $!\n";
         my (undef, $line) = <$df>;
         close $df;
         my $kib = (split " ", $line // "")[3] // "";
         $kib =~ /\A\d+\z/ or return warn "one-cargo: cannot read free space at $target\n";
         my $gib = $kib / 1048576;
-        return if $gib >= FLOOR_GIB;
-        my $whole = $gib < HARD_GIB;
+        return if $gib >= $below;
+        my $whole = $gib < $hard;
         my $glob = sub { bsd_glob(($_[0] =~ s/([\\*?\[\]{}~])/\\$1/gr) . $_[1]) };
         my ($n, $dropped, @busy) = (0, 0);
         for my $profile (map { s{/\.cargo-lock\z}{}r } map { $glob->($target, $_) } "/*/.cargo-lock", "/*/*/.cargo-lock", "/*/*/*/.cargo-lock") {
@@ -239,8 +247,9 @@ exec /usr/bin/perl -e '
         }
         # Also leftovers of a nested target (target/hawk/.drop-*), whose own prune may never come back to them.
         if (my @drops = map { $glob->($target, $_) } "/.drop-*", "/*/.drop-*", "/*/*/.drop-*") {
-            my $pid = fork;
-            if (defined $pid && !$pid) {
+            my $pid = $wait ? undef : fork;
+            if ($wait) { system("/bin/rm", "-rf", @drops) == 0 or die "one-cargo: cannot delete what was dropped from $target\n" }
+            elsif (defined $pid && !$pid) {
                 setsid();
                 fork and _exit(0);
                 POSIX::close($_) for 3 .. 255;
@@ -259,10 +268,15 @@ exec /usr/bin/perl -e '
         printf {$log} "time=%.3f prune=%s free_gib=%.1f dropped=%d busy=%d target=\"%s\"\n",
             time, $whole ? "profiles" : "incremental", $gib, $dropped, scalar @busy, $target;
     }
+    if ($sub eq "prune-idle") {
+        my (undef, $below, $hard, @targets) = @ARGV;
+        prune($_, $below, $hard, 1) for grep { -d } @targets;
+        exit 0;
+    }
     my $target = own_target();
     if (length($ENV{ONE_CARGO_HELD} // "")) {
         $ENV{ONE_CARGO_NESTED} = 1;
-        prune($target) if defined $target;
+        prune($target, FLOOR_GIB, HARD_GIB) if defined $target;
         exec { $ARGV[0] } @ARGV or die "one-cargo: $ARGV[0]: $!\n";
     }
     my $queued = time;
@@ -270,7 +284,7 @@ exec /usr/bin/perl -e '
     my ($slot) = (<$held> // "") =~ /\Aheld ([12])\n\z/ or die "one-cargo: lock hold ended without holding\n";
     my ($rustc_cpu, $pressure) = $slot == 2 ? split(" ", `$self --one-cargo-room`) : ("-", "-");
     print STDERR "cargo slot $slot\n" if time - $queued > 1;
-    prune($target) if defined $target;
+    prune($target, FLOOR_GIB, HARD_GIB) if defined $target;
     $ENV{ONE_CARGO_SLOT} = $slot;
     $ENV{ONE_CARGO_HELD} = 1;
     # A hold script never gets the pipe (it stays close-on-exec); see the header.
