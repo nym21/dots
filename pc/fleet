@@ -2,9 +2,9 @@
 set -euo pipefail
 
 # fleet: the servers, from the workstation, which decides what each runs.
-# pc/fleet.conf lists them by their Tailscale names in groups, and the tunnels
-# of each role, prod and next. Cloudflare holds the tunnel tokens, and the git-ignored
-# pc/.tunnels keeps them at hand, fetched with cf when missing.
+# pc/fleet.conf lists them by their Tailscale names in groups, and prod's
+# tunnels. Cloudflare holds the tunnel tokens, and the git-ignored pc/.tunnels
+# keeps them at hand, fetched with cf when missing.
 # Each server also serves the tunnel named after it, if there is one, which
 # reaches it alone. fleet gives each server its part over SSH, as mini, and
 # runs ship there. A server keeps what it was given, so it boots and serves
@@ -41,9 +41,10 @@ set -euo pipefail
 # whose servers all serve the commit prod's branch names (assign); promoting
 # a commit next runs moves prod's tunnels to that group in seconds (a swap),
 # and pushing prod back to what the other group still runs swaps back.
-# A shared tunnel keeps its floor of servers holding it ready, a whole group
-# for prod's tunnels, one for the others: a server leaves a tunnel only while
-# the others holding it ready, counted just before, number at least that. An
+# Prod's tunnels keep their floor of servers holding them ready, a whole
+# group: a server leaves one only while the others holding it ready, counted
+# just before, number at least that. The next group serves only each server's
+# own tunnel, for releases' installs and benches. An
 # update pins one version per role, readies the next group's servers at once,
 # then restarts them in turn, each leaving its tunnels first and taking them
 # back (converge). A server that cannot get ready, or cannot leave, is left as
@@ -454,12 +455,12 @@ in_state() {
 }
 
 # How many servers must keep TUNNEL ready at every step: one of prod's, a
-# whole group, the smallest; next's, or a server's own, one; any other none.
+# whole group, the smallest; a server's own, one; any other none.
 floor() {
     awk -v tunnel="$1" '
         $1 == "group" { n = NF - 2; if (!least || n < least) least = n; for (i = 3; i <= NF; i++) if ($i == tunnel) own = 1 }
-        $1 == "role" { for (i = 3; i <= NF; i++) if ($i == tunnel) role = $2 }
-        END { print (role == "prod" ? least : (role != "" || own) ? 1 : 0) }' "$CONF"
+        $1 == "role" && $2 == "prod" { for (i = 3; i <= NF; i++) if ($i == tunnel) prod = 1 }
+        END { print (prod ? least : own ? 1 : 0) }' "$CONF"
 }
 
 # Give SERVER the tunnels TUNNEL..., only those, and wait until it has taken
@@ -684,23 +685,21 @@ stage_audits() {
     done
 }
 
-# What SERVER holds as a server of next: next's tunnels and its own.
-as_next() {
+# What SERVER holds as a server of next: its own tunnel, if it has one.
+own_tunnel() {
     awk -v server="$1" '$1 == server { print $1 }' "$TUNNELS"
-    role_tunnels next
 }
 
 # Restart SERVER, out of its tunnels, on its staged copies, as a job there,
-# and give it next's tunnels and its own back once it serves with them merged,
-# saying how long it took to serve again. It takes them first too: a run cut
-# short in an earlier restart can leave the other entering server out of
-# next, and then this one could never leave it.
+# and give it its own tunnel back once it serves with them merged, saying how
+# long it took to serve again. The other entering servers get theirs first,
+# as a run cut short in an earlier restart can leave one without it.
 restart_audits() {
     local server="$1" other start
     probe
     for other in $(entries | awk '$2 == "prod" { print $1 }'); do
         # shellcheck disable=SC2046
-        ! up "$other" || give "$other" $(as_next "$other")
+        ! up "$other" || give "$other" $(own_tunnel "$other")
     done
     probe
     down "$server" || { echo "$server keeps its tunnels, so it can't restart on its audits; stopping here." >&2; exit 1; }
@@ -716,7 +715,7 @@ restart_audits() {
     echo "$server: serving again $((SECONDS - start)) s after its stop, its audits merged"
     probe
     # shellcheck disable=SC2046
-    give "$server" $(as_next "$server")
+    give "$server" $(own_tunnel "$server")
     probe
 }
 
@@ -1253,7 +1252,7 @@ update() {
     lock
     cf_logged_in
     fetch_tokens
-    for tunnel in $(role_tunnels prod) $(role_tunnels next); do
+    for tunnel in $(role_tunnels prod); do
         if [ -z "$(tunnel_id "$tunnel")" ]; then
             echo "fleet.conf gives a role the tunnel $tunnel, which Cloudflare lacks." >&2
             exit 1
@@ -1517,7 +1516,7 @@ tunnels_log() {
             echo "$server does not answer; its log is left out." >&2 &
     done
     wait
-    for tunnel in $(role_tunnels prod) $(role_tunnels next); do
+    for tunnel in $(role_tunnels prod); do
         floors="$floors $tunnel=$(floor "$tunnel")"
     done
     sort "$work"/* | awk -v since="$since" -v floors="$floors" '
@@ -1578,7 +1577,7 @@ status() {
         fi
     done < <(entries "$@")
     check_names "$@" || true
-    for tunnel in $(role_tunnels prod) $(role_tunnels next); do
+    for tunnel in $(role_tunnels prod); do
         versions="$(wanted "$tunnel" | while read -r server; do serving_state "$work/live.$server"; done | sort -u)"
         if [ "$(wc -l <<< "$versions")" -gt 1 ]; then
             echo "$tunnel serves more than one version; run fleet update"
@@ -1848,17 +1847,15 @@ health() {
         rm -rf "$dir"
         return 1
     fi
-    for role in prod next; do
-        for tunnel in $(role_tunnels "$role"); do
-            ready="$(grep -lx "$tunnel ready" "$dir"/* 2>/dev/null | wc -l | tr -d ' ')"
-            need="$(floor "$tunnel")"
-            states="$states; $tunnel $ready/$need"
-            if [ "$ready" -lt "$need" ]; then
-                failing "$role.$tunnel" "$tunnel has $ready of its $need servers serving ($(sed 's/;.*//' <<< "$states"))"
-            else
-                fine "$role.$tunnel"
-            fi
-        done
+    for tunnel in $(role_tunnels prod); do
+        ready="$(grep -lx "$tunnel ready" "$dir"/* 2>/dev/null | wc -l | tr -d ' ')"
+        need="$(floor "$tunnel")"
+        states="$states; $tunnel $ready/$need"
+        if [ "$ready" -lt "$need" ]; then
+            failing "prod.$tunnel" "$tunnel has $ready of its $need servers serving ($(sed 's/;.*//' <<< "$states"))"
+        else
+            fine "prod.$tunnel"
+        fi
     done
     for server in $(servers); do
         if [ -e "$dir/$server.failing" ]; then

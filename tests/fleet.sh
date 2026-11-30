@@ -123,7 +123,7 @@ get() { cat "$M/$1" 2>/dev/null; }
 names() { get "$1" | sort | xargs; }
 changed() {
     local line="$host: $1" t d n
-    for t in prod next; do
+    for t in prod; do
         line="$line | $t:"
         for d in "$SIM"/m/*; do
             [ "$(cat "$d/down")" != 0 ] || ! grep -qx "$t" "$d/applied" || line="$line ${d##*/}@$(cat "$d/running")"
@@ -299,8 +299,8 @@ chmod +x "$FAKES"/*
 
 
 # The four minis in fleet.conf's two groups: a (m4-1 m6-1) serving prod at
-# PROD, b (m4-2 m6-2) serving next at NEXT, each with its role's tunnels and
-# its own.
+# PROD, with prod's tunnel, b (m4-2 m6-2) serving next at NEXT; each with its
+# own.
 sim_setup() {
     rm -rf "$SIM"
     mkdir -p "$SIM/pc" "$SIM/server" "$SIM/home"
@@ -308,7 +308,7 @@ sim_setup() {
     cp "$REPO/server/audits.sh" "$REPO/server/external.sh" "$SIM/server/"
     cp "$REPO/shared/path-guard.sh" "$SIM/shared/"
     cp "$REPO/pc/fleet" "$REPO/pc/fleet.conf" "$SIM/pc/"
-    for name in prod next m4-1 m4-2 m6-1 m6-2; do
+    for name in prod m4-1 m4-2 m6-1 m6-2; do
         echo "$name $(printf '{"t":"id-%s"}' "$name" | base64)"
     done > "$SIM/pc/.tunnels"
     echo cf1 > "$SIM/cf_version"
@@ -316,8 +316,8 @@ sim_setup() {
     echo "$2" > "$SIM/pin.next"
     sim_mini m4-1 prod "$1" prod
     sim_mini m6-1 prod "$1" prod
-    sim_mini m4-2 next "$2" next
-    sim_mini m6-2 next "$2" next
+    sim_mini m4-2 next "$2"
+    sim_mini m6-2 next "$2"
     : > "$SIM/events"
     : > "$SIM/purges"
     : > "$SIM/fetched"
@@ -348,18 +348,18 @@ sim_fleet() {
     set +m
     return "$status"
 }
-# Whether every snapshot kept prod at two servers and next at one.
+# Whether every snapshot kept prod at two servers.
 sim_floors() {
-    awk -F ' [|] ' '{ for (i = 2; i <= NF; i++) { split($i, f, ":"); if (split(f[2], h, " ") < (f[1] == "next" ? 1 : 2)) bad = 1 } }
+    awk -F ' [|] ' '{ for (i = 2; i <= NF; i++) { split($i, f, ":"); if (split(f[2], h, " ") < 2) bad = 1 } }
         END { exit bad }' "$SIM/events"
 }
 # Whether the servers of group PROD serve prod at prod's pin, and the
-# others next at NEXT, each serving and with its own tunnel.
+# others next at NEXT with no tunnel but their own, each serving.
 sim_final() {
     local prod="$1" next="$2" group servers server want version
     while read -r _ group servers; do
         for server in $servers; do
-            if [ "$group" = "$prod" ]; then want=prod version="$(cat "$SIM/pin.prod")"; else want=next version="$next"; fi
+            if [ "$group" = "$prod" ]; then want=prod version="$(cat "$SIM/pin.prod")"; else want='' version="$next"; fi
             [ "$(printf '%s\n' $want "$server" | sort | xargs)" = "$(sort "$SIM/m/$server/applied" | xargs)" ] &&
                 [ "$(cat "$SIM/m/$server/running")" = "$version" ] &&
                 [ "$(cat "$SIM/m/$server/down")" = 0 ] && [ ! -e "$SIM/m/$server/old" ] || return 1
@@ -557,7 +557,7 @@ check "a hold named in FLEET_HOLDER is fleet's own: its group takes prod, the lo
 sim_setup P0 N0
 check "a prod server is never restarted: its tunnels would fall below their floor" eval \
     '! sim_fleet restart m4-1 && grep -q "below its floor of 2" "$SIM/out" && [ ! -s "$EVENTS" ]'
-check "a next server restarts, the other keeping next" eval \
+check "a next server restarts" eval \
     'sim_fleet restart m4-2 && sim_floors && sim_final a N0'
 
 sim_setup P0 N0
@@ -565,7 +565,7 @@ first=m4-1
 touch "$SIM/m/$first/unreachable"
 check "an unobserved holder blocks only its tunnels from purging" eval \
     'status_is 1 sim_fleet tunnels && grep -q "Skipping the cache purge of prod" "$SIM/out" &&
-     ! grep -qx prod "$SIM/purges" && grep -qx next "$SIM/purges"'
+     ! grep -qx prod "$SIM/purges" && grep -qx m4-2 "$SIM/purges"'
 
 broken=''
 for at in 1 2 3 4 5 6; do
@@ -594,15 +594,15 @@ echo N1 > "$SIM/pin.next"
 touch "$SIM/m/m4-2/fetch_fails"
 sim_fleet update
 rm "$SIM/m/m4-2/fetch_fails"
-check "a mini whose fetch failed, restarted, takes its tunnels back on its old build" eval \
-    'sim_fleet restart m4-2 && sim_floors && grep -qx next "$SIM/m/m4-2/applied"'
+check "a mini whose fetch failed, restarted, takes its tunnel back on its old build" eval \
+    'sim_fleet restart m4-2 && sim_floors && grep -qx m4-2 "$SIM/m/m4-2/applied"'
 
-# A cache-affecting change on the next group purges next, at the same build.
+# A cache-affecting change on the next group purges its own hosts alone, at the same build.
 sim_setup P0 N0
 sim_fleet update
 : > "$SIM/purges"
 for server in m4-2 m6-2; do echo changed > "$SIM/m/$server/cache_installed"; done
-check "a flag change on the next group restarts it and purges next alone" eval \
-    'sim_fleet update && [ "$(sort -u "$SIM/purges" | xargs)" = "m4-2 m6-2 next" ] && [ ! -e "$SIM/premature-purges" ]'
+check "a flag change on the next group restarts it and purges its own hosts alone" eval \
+    'sim_fleet update && [ "$(sort -u "$SIM/purges" | xargs)" = "m4-2 m6-2" ] && [ ! -e "$SIM/premature-purges" ]'
 
 finish

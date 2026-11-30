@@ -167,16 +167,17 @@ end of the run.
 ## Servers
 
 The workstation decides what each server runs. `pc/fleet.conf` lists the
-servers by their Tailscale names in groups, each an M4 and an M6, and the
-tunnels of each role, `prod` and `next`. Mono's branches are tiers, each a
-prefix of the one before it and promoted by fast-forward: `main` the
-releases, `prod` what bitview.space runs, `next` the work in progress
-next.bitview.space shows, and feature branches off `next`.
+servers by their Tailscale names in groups, each an M4 and an M6, and
+`prod`'s tunnels. Mono's branches are tiers, each a prefix of the one before
+it and promoted by fast-forward: `main` the releases, `prod` what
+bitview.space runs, `next` the work in progress, and feature branches off
+`next`. next.bitview.space is retired: Cloudflare sends it to bitview.space
+with a 301 that keeps the path and query.
 
 One group serves prod, and never builds or restarts: a build beside a serving
 Bitview stalls it for a minute (memory, not CPU, so `nice` does not help).
-The other serves next, and only it builds, each server natively for its own
-CPU. Which group is prod is never kept, only read, each run: the group whose
+The other serves next, only its servers' own tunnels, and only it builds,
+each server natively for its own CPU: releases install and bench there. Which group is prod is never kept, only read, each run: the group whose
 servers all serve, at the tip, the commit `prod` names, with no job of
 fleet's running there and no hold on them (see [Holds](#holds)); the group
 holding prod keeps it while it does, or while no other does. So promoting a
@@ -192,7 +193,7 @@ calls itself that; `fleet status` also names a Mac on the tailnet that
 
 ### Tunnels
 
-A tunnel is named after what it serves: a site (`prod`, `next`),
+A tunnel is named after what it serves: the site (`prod`),
 or a server, which serves the tunnel named after it too, to
 reach that server alone, at a hostname such as `m4-1.bitview.space`. Cloudflare
 holds the tokens; `fleet` keeps them at hand in the Git-ignored `pc/.tunnels`,
@@ -200,8 +201,8 @@ one `NAME TOKEN` per line, fetching any it lacks with `cf`, so a new
 workstation needs only Cloudflare's login. Each server gets only its own
 tunnels' tokens.
 
-A shared tunnel keeps a floor of servers holding it ready, a whole group for
-`prod`, one for `next`, at every step of every `fleet`
+`prod`'s tunnel keeps a floor of servers holding it ready, a whole group,
+and a server's own tunnel one, at every step of every `fleet`
 command: a server leaves a tunnel only while the others holding it ready,
 counted just before, number at least its floor, so prod has two servers
 throughout a swap, and a prod server never restarts. Desired is the roles
@@ -217,7 +218,7 @@ run: one by hand, or `fleet auto`'s next hour.
 nothing, as a swap due, or after an outage: the servers gaining a tunnel take
 it, waiting until it is connected, then those losing it leave it together. A
 server takes one of prod's tunnels only while it runs the commit `prod`
-names, and `next` whatever it runs; during a swap both groups' versions serve
+names; during a swap both groups' versions serve
 prod for seconds (each ETag carries the release, so caches never hand one
 version's file to the other). The run ends failing while a tunnel's servers
 holding it ready are not those its role gives it.
@@ -253,7 +254,7 @@ then the run stops with status 4, naming the holder, which `fleet auto` takes
 as its hour skipped. `--force` goes on over a hold, as when the holder runs
 fleet on its own server (`fleet reboot --force m6-2` before a bench). A held
 server that needs no new build is left alone, and a group with a held server
-never takes prod. The other next server keeps `next` meanwhile. A release
+never takes prod. A release
 holds next from each server's update to the swap and names its hold in
 `FLEET_HOLDER`: fleet changes those servers, and swaps to them, as if the
 holds were its own. Nothing in `fleet.conf` changes for a hold.
@@ -302,7 +303,7 @@ servers among them, never prod's:
    apply` would restart anything (the Rex server or Bitview on
    a new build, the tunnels on a new cloudflared or a changed `tunnels.sh`, or
    the whole node on a new Bitcoin Core), or a macOS update waits, the server first leaves its shared
-   tunnels, each only while it keeps its floor, `next` staying on the other.
+   tunnels, each only while it keeps its floor.
    A server that would take a tunnel below its floor is left as it is, and
    the run ends failing.
 4. It runs `ship apply` there, which restarts only what runs another build
@@ -389,7 +390,7 @@ version, a role whose servers do not run its newest commit, and a macOS
 update downloaded for `fleet update` to install.
 
 Cloudflare emails when the shared `prod` tunnel goes down, comes
-back, or degrades. Each server's own tunnel and `next` send no email.
+back, or degrades. Each server's own tunnel sends no email.
 Their state, which shows a deliberate restart, a crash, a server down or Bitview
 stuck behind the tip, is in Cloudflare's dashboard and in `fleet status` (see
 the [server instructions](server/README.md#cloudflare-tunnels)).
