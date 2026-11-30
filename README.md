@@ -248,15 +248,15 @@ which take the next group's server of that CPU, whichever it is then; the
 lock refuses a prod server. Every `fleet` command that changes a server
 (`update`, `restart`, `reboot`, `shutdown`, `tunnels`) takes its lock, as
 `fleet-auto`, before it builds on it, restarts it or swaps it to prod, and
-keeps it until the run ends, so no timed work starts on a server fleet is
-changing. A run waits a second for it, then stops with status 4, naming the
+keeps it until the run ends, or until a server it restarted serves again,
+so no timed work starts on a server fleet is changing. A run waits a second for it, then stops with status 4, naming the
 holder. `--force` goes on over a hold, as when the holder runs
 fleet on its own server (`fleet reboot --force m6-2` before a bench). A held
 server that needs no new build is left alone, and a group with a held server
 never takes prod. A release
 holds next from each server's update to the swap and names its hold in
-`FLEET_HOLDER`: fleet changes those servers, and swaps to them, as if the
-holds were its own. Nothing in `fleet.conf` changes for a hold.
+`FLEET_HOLDER`: fleet changes those servers, swaps to them, and lets go of a
+server it restarted once it serves, as if the holds were its own. Nothing in `fleet.conf` changes for a hold.
 
 ### Setting up
 
@@ -302,19 +302,21 @@ servers among them, never prod's:
    apply` would restart anything (the Rex server or Bitview on
    a new build, the tunnels on a new cloudflared or a changed `tunnels.sh`, or
    the whole node on a new Bitcoin Core), or a macOS update waits, the server first leaves its shared
-   tunnels, each only while it keeps its floor.
-   A server that would take a tunnel below its floor is left as it is, and
-   the run ends failing.
-4. It runs `ship apply` there, which restarts only what runs another build
+   tunnels, each only while it keeps its floor without it and the servers
+   already gone. A server that would take a tunnel below its floor is left as
+   it is, and the run ends failing.
+4. On all of them at once, it runs `ship apply`, which restarts only what runs another build
    than the one installed and starts what is not running, then waits until the
    server serves, workloads running, tunnels connected and Bitview at the tip,
    on the run's versions: about 10 seconds for a restart, or as long as
    Bitview recomputes what a new version changed. Its Tailscale daemon then
    moves onto Homebrew's newest tailscaled, when that changes it, and a macOS
    update that the fetch found installs, with the lent password, and restarts
-   the server, which must serve again on it.
-5. Then the server gets its tunnels back as in `fleet tunnels`, on its new
-   version beside the other's old one. Once all are done, a group that now
+   the server, which must serve again on it; macOS's automatic updates are
+   then turned off where one was on (`server/updates-off.sh`). A server that
+   restarted lets its hold go here, so timed work waiting for it starts while
+   the others still re-index (11-29: two servers held 3.1 h for 1.5 h each).
+5. Once all serve, they get their tunnels back as in `fleet tunnels`. Then a group that now
    serves `prod`'s commit takes prod (the swap). Caches are purged as there,
    and IndexNow told of the pages a new prod commit changed, once the prod
    group serves it.

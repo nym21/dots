@@ -46,8 +46,9 @@ set -euo pipefail
 # just before, number at least that. The next group serves only each server's
 # own tunnel, for releases' installs and benches. An
 # update pins one version per role, readies the next group's servers at once,
-# then restarts them in turn, each leaving its tunnels first and taking them
-# back (converge). A server that cannot get ready, or cannot leave, is left as
+# then restarts them at once, each leaving its tunnels first, counting those
+# already gone, and letting its hold go once it serves; they take their
+# tunnels back once all serve (converge). A server that cannot get ready, or cannot leave, is left as
 # it is and the run fails; a rerun after any stop starts from what the
 # servers hold and run, with nothing to resume.
 
@@ -519,7 +520,8 @@ keeps_floor() {
 }
 
 # Take every tunnel but its own off SERVER before it stops, each only while it
-# keeps its floor without it, counted just before. SERVER is left as it is,
+# keeps its floor without it and the servers this run already took down
+# ($going, update_servers'), counted just before. SERVER is left as it is,
 # failing, when a tunnel would fall below its floor, as prod's always would
 # (prod restarts nothing until it is next), or when it does not answer.
 down() {
@@ -532,7 +534,8 @@ down() {
     fi
     shared="$(minus "$(tokens "$server")" "$server" | xargs)"
     for tunnel in $shared; do
-        keeps_floor "$tunnel" "$server" || return 1
+        # shellcheck disable=SC2086
+        keeps_floor "$tunnel" "$server" ${going:-} || return 1
     done
     [ -n "$shared" ] || return 0
     # shellcheck disable=SC2046
@@ -1035,39 +1038,81 @@ fetch() {
     done
 }
 
-# Update SERVER, which fetch readied: when ship apply would restart anything, or
-# a macOS update waits, its tunnels go first (down), and it is left as it is
-# when they cannot. Then ship apply, a job of the server's own, which finishes
-# there whatever happens to this Mac or the connection, restarts only what
-# runs an older build than the one installed, and starts what is not running.
-# Once it serves the run's version, its Tailscale daemon and macOS update,
-# and it takes its tunnels back (converge).
-update_server() {
-    local server="$1" mode pin pending macos=''
-    read -r _ mode _ < <(entries "$server")
-    pin="$(cat "$work/pin.$mode")"
-    if ! pending="$(on "$server" "$SHIP apply --pending")"; then
-        leave "$server" "$server does not answer"
-        return 0
+# Update SERVER..., which fetch readied, all at once: next's servers share no
+# tunnel, so restarting them together halves a re-indexing install (11-29: two
+# servers held 3.1 h for 1.5 h of re-index each). Each in turn first: when ship
+# apply would restart anything, or a macOS update waits, its tunnels go
+# (down), counting those already gone, and it is left as it is when they
+# cannot. Then all at once, each a job of the server's own, which finishes
+# there whatever happens to this Mac or the connection (apply_server). A
+# failure stops the run once all have ended; else they take their tunnels
+# back (converge).
+update_servers() {
+    local server mode pin pending macos going='' pids=() job failed=''
+    for server; do
+        read -r _ mode _ < <(entries "$server")
+        pin="$(cat "$work/pin.$mode")"
+        if ! pending="$(on "$server" "$SHIP apply --pending")"; then
+            leave "$server" "$server does not answer"
+            continue
+        fi
+        macos=''
+        if grep -qx "$server" "$work/checked" 2>/dev/null && [ -n "$(macos_note "$server")" ]; then
+            macos=1
+        fi
+        echo "== $server: $mode${pin:+ $pin}${pending:+, restarting $pending}"
+        if [ -n "$pending$macos" ]; then
+            if ! down "$server"; then
+                leave "$server" "$server keeps its tunnels"
+                continue
+            fi
+            going="$going $server"
+        fi
+        apply_server "$server" "$pending$macos" "$macos" > >(awk -v s="$server" '{ print "[" s "] " $0; fflush() }') 2>&1 &
+        pids+=("$!:$server")
+    done
+    for job in ${pids[@]+"${pids[@]}"}; do
+        wait "${job%%:*}" || failed="$failed ${job#*:}"
+        [ ! -e "$work/incomplete.${job#*:}" ] || incomplete=1
+    done
+    if [ -n "$failed" ]; then
+        echo "Stopping here, as$failed failed; see above." >&2
+        exit 1
     fi
-    if grep -qx "$server" "$work/checked" 2>/dev/null && [ -n "$(macos_note "$server")" ]; then
-        macos=1
-    fi
-    echo "== $server: $mode${pin:+ $pin}${pending:+, restarting $pending}"
-    if [ -n "$pending$macos" ] && ! down "$server"; then
-        leave "$server" "$server keeps its tunnels"
-        return 0
-    fi
+    converge
+}
+
+# Restart SERVER, its tunnels already down when it RESTARTS, with ship apply,
+# which restarts only what runs an older build than the one installed and
+# starts what is not running. Once it serves the run's version: its Tailscale
+# daemon, its macOS update (MACOS), and macOS's automatic updates off; then,
+# if it restarted, its hold ends (let_go). Exits failing where the run would
+# stop; what leaves it incomplete marks $work/incomplete.SERVER.
+apply_server() {
+    local server="$1" restarts="$2" macos="$3"
     detach "$server" "$SHIP apply"
     if ! follow_job "$server"; then
-        echo "$server: ship apply failed; see above. Stopping here." >&2
+        echo "$server: ship apply failed; see above." >&2
         exit 1
     fi
     wait_updated "$server"
     update_tailscaled "$server"
     [ -z "$macos" ] || update_macos "$server"
     updates_off "$server"
-    converge
+    [ -z "$restarts" ] || let_go "$server"
+    [ -z "$incomplete" ] || : > "$work/incomplete.$server"
+}
+
+# End the hold on SERVER, which serves again after its restart, so timed work
+# waiting for it need not wait for the rest of the run: fleet's own, or the one
+# FLEET_HOLDER lent it (a release's install; its roll restarts nothing, so it
+# keeps its holds through the swap).
+let_go() {
+    local by
+    by="$(holder "$1")"
+    if [ "$by" = fleet-auto ] || { [ -n "${FLEET_HOLDER:-}" ] && [ "$by" = "$FLEET_HOLDER" ]; }; then
+        "$LOCKS/$1-lock" release "$by" >/dev/null && : > "$work/let-go.$1" && echo "$1: serves; its hold ($by) ends."
+    fi
 }
 
 # Turn macOS's automatic updates off on SERVER where a key is on, as setup does
@@ -1090,14 +1135,15 @@ updates_off() {
 }
 
 # Wait until SERVER serves again after its update. Serving is not enough: it
-# must run the run's version, or its update did not take.
+# must run the run's version, or its update did not take. (Read from SERVER
+# alone: the others restart meanwhile.)
 wait_updated() {
     local server="$1" mode pin
     read -r _ mode _ < <(entries "$server")
     pin="$(cat "$work/pin.$mode")"
     wait_serving "$server"
-    probe
-    if [ -n "$pin" ] && ! at_pin "$server" "$pin"; then
+    if [ -n "$pin" ] && ! on "$server" 'cat ~/.config/dots/running/bitviewd' 2>/dev/null |
+        awk -v pin="$pin" '$1 == "bitviewd" && index($0, "rev=" pin) { found = 1 } END { exit !found }'; then
         echo "$server serves, but not $pin; stopping here." >&2
         exit 1
     fi
@@ -1225,6 +1271,7 @@ unhold() {
     local server
     [ -e "$work/held" ] || return 0
     while read -r server; do
+        [ ! -e "$work/let-go.$server" ] || continue
         "$LOCKS/$server-lock" release fleet-auto >/dev/null || echo "$server: could not release its lock." >&2
     done < "$work/held"
 }
@@ -1268,7 +1315,7 @@ announce_pages() {
 }
 
 update() {
-    local server tunnel kept='' pin
+    local server tunnel kept='' pin ready
     lock
     cf_logged_in
     fetch_tokens
@@ -1318,14 +1365,17 @@ update() {
         check_passwords $kept
         # shellcheck disable=SC2086
         fetch $kept
+        ready=''
         for server in $kept; do
             if grep -qx "$server" "$work/unready" 2>/dev/null; then
                 leave "$server" "$server did not get ready"
                 broken=1
             else
-                update_server "$server"
+                ready="$ready $server"
             fi
         done
+        # shellcheck disable=SC2086
+        [ -z "$ready" ] || update_servers $ready
         # A group that now serves prod's pin takes prod.
         probe
         assign
