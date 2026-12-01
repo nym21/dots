@@ -1630,7 +1630,8 @@ unserved() {
         done
         return 0
     done < <(groups)
-    echo "prod has ${pin:0:8}, which no group runs; a release installs it." >&2
+    echo "prod has ${pin:0:8}, which no group runs; install it on the next group (held), with the binaries its release built:" >&2
+    echo "  brain/notes/mono/fleet-build/release/install.sh prepare $pin OUT SERVER... && install.sh install $pin OUT; then fleet update" >&2
     return 1
 }
 

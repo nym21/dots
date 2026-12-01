@@ -538,6 +538,12 @@ touch "$SIM/m/m6-2/unreachable"
 check "a next server that does not answer keeps its group off prod, and the run fails" eval \
     '! sim_fleet update && grep -qx prod "$SIM/m/m4-1/applied" && grep -qx prod "$SIM/m/m6-1/applied" &&
      ! grep -qx prod "$SIM/m/m4-2/applied" && sim_floors'
+# What brain's fleet-build/release.sh reads of fleet status (status_now, not_ready):
+# it exits 0 with a server unreachable, each given server on its own line as
+# "SERVER ROLE LINE", the one that does not answer with "unreachable" third.
+check "fleet status of next exits 0, a line each, the unreachable one said third" eval \
+    'sim_fleet status m4-2 m6-2 && [ "$(awk "\$1 ~ /^m[46]-2$/ { print \$1, \$2, \$3 }" "$SIM/out" | grep unreachable)" = "m6-2 next unreachable" ] &&
+     grep -q "^m4-2 *next next " "$SIM/out"'
 
 # A job of fleet's still running on a next server (an earlier run's build).
 sim_setup P0 N1

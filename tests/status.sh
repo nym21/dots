@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # server/status.sh --check: its exits, run on the counts it computes, set here.
-# shellcheck disable=SC2016,SC2034 # the counts status.sh's check reads, set in its eval
+# shellcheck disable=SC2016,SC2034,SC2329 # the counts status.sh's check reads, set in its eval; SC2329: stand-ins it calls
 source "$(dirname "$0")/lib.sh"
 block="$(sed -n '/^if \[ "\$check" -eq 1 \]; then/,/^fi$/p' "$REPO/server/status.sh")"
 CRASH_LOG=/dev/null
@@ -8,7 +8,7 @@ CRASH_LOG=/dev/null
 # The exit of the check with the counts given as NAME=VALUE....
 exits() {
     (
-        down=''
+        down='' gone=''
         eval "$*"
         check=1
         eval "$block"
@@ -23,4 +23,28 @@ check "every tunnel connected, 12 blocks behind: 3" [ "$(exits "$up behind=12")"
 check "Bitview not answering: 1" [ "$(exits "$up behind=''")" = 1 ]
 check "a tunnel not connected: 1" [ "$(exits 'workloads=3 names="prod m4-1" ready=1 behind=12')" = 1 ]
 check "a workload down: 1" [ "$(exits 'workloads=2 names="prod m4-1" ready=2 behind=0 down=" bitviewd"')" = 1 ]
+# The line ship status prints, as fleet status relays it ("SERVER ROLE LINE"),
+# read by brain's fleet-build/release.sh (not_ready, systems): a pending
+# restart says "restart pending", and macOS and Core read as there.
+line_block="$(sed -n '/^short() {/,/log -1 --format=%h)"$/p' "$REPO/server/status.sh")"
+status_line() { # INSTALLED-COMMIT RUNNING-COMMIT
+    (
+        local installed_commit=$1
+        installed_build() { printf 'bitviewd v1.0.0 (https://x/mono?rev=%s#%s):\n' "$installed_commit" "$installed_commit"; }
+        sw_vers() { echo 27.2; }
+        bitcoind() { echo 'Bitcoin Core daemon version v32.1.0'; }
+        rex() { :; }
+        df() { :; }
+        git() { echo abc1234; }
+        RUNNING_DIR="$TMP" SERVER_DIR="$TMP" HOME="$TMP" mode=next workloads=3 names=m4-2 ready=1 behind=0 down='' crashes=''
+        printf 'bitviewd v1.0.0 (https://x/mono?rev=%s#%s):\n' "$2" "$2" > "$TMP/bitviewd"
+        eval "$line_block"
+    )
+}
+a=$(printf 'a%.0s' {1..40}) b=$(printf 'b%.0s' {1..40})
+pending="m4-2   next $(status_line "$b" "$a")"
+serving="m4-2   next $(status_line "$a" "$a")"
+check "release.sh reads a pending restart" [ "$(awk '/restart pending/ { print $1, "restart pending"; next } $3 == "unreachable" { print $1, "unreachable" }' <<< "$pending")" = "m4-2 restart pending" ]
+check "release.sh reads a server serving what is installed as ready" [ -z "$(awk '/restart pending/ { print $1; next } $3 == "unreachable" { print $1 }' <<< "$serving")" ]
+check "release.sh reads macOS and Core" [ "$(sed -nE 's/^([^ ]+) .*, macOS ([^ ,(]+).*, Core ([^ ,]+),.*/\1 macOS \2, Core \3/p' <<< "$pending")" = "m4-2 macOS 27.2, Core v32.1.0" ]
 finish
