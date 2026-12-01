@@ -213,6 +213,11 @@ on() {
     ssh_to "$@" </dev/null
 }
 
+# The time now, in UTC, on each phase's line: the minis' fleet.log is overwritten by each job.
+utc() {
+    date -u +%FT%TZ
+}
+
 # Wait until SERVER serves again, at most TIMEOUT seconds, stopping at once if
 # a workload of its crashed meanwhile, which stays down until it is looked at.
 wait_serving() {
@@ -231,7 +236,7 @@ wait_serving() {
         fi
         sleep 2
     done
-    echo "$server: $(on "$server" "$SHIP status")"
+    echo "$(utc) $server serves: $(on "$server" "$SHIP status")"
 }
 
 # Run COMMAND on SERVER as a job of its own, with server/job.sh, which
@@ -1009,7 +1014,7 @@ download_macos() {
 # servers that fail are listed in $work/unready.
 fetch() {
     local server mode pin url note pids=() i
-    echo "== Readying $* at once, while they serve..."
+    echo "== $(utc) Readying $* at once, while they serve..."
     for server; do
         read -r _ mode _ < <(entries "$server")
         pin="$(cat "$work/pin.$mode")"
@@ -1028,7 +1033,7 @@ fetch() {
     for server; do
         if wait "${pids[$i]}"; then
             note="$(macos_note "$server")"
-            echo "$server: ready${note:+; $note}"
+            echo "$(utc) $server: ready${note:+; $note}"
         else
             echo "$server: failed to get ready:" >&2
             tail -n 20 "$work/fetch.$server" | sed 's/^/  /' >&2
@@ -1060,7 +1065,7 @@ update_servers() {
         if grep -qx "$server" "$work/checked" 2>/dev/null && [ -n "$(macos_note "$server")" ]; then
             macos=1
         fi
-        echo "== $server: $mode${pin:+ $pin}${pending:+, restarting $pending}"
+        echo "== $(utc) $server: $mode${pin:+ $pin}${pending:+, restarting $pending}"
         if [ -n "$pending$macos" ]; then
             if ! down "$server"; then
                 leave "$server" "$server keeps its tunnels"
@@ -1295,7 +1300,7 @@ swap() {
     if [ -n "$swapping" ]; then
         # shellcheck disable=SC2046
         hold $(entries | awk '$2 == "prod" { print $1 }')
-        echo "== Swapping: $(entries | awk '$2 == "prod" { print $1 }' | xargs) take prod"
+        echo "== $(utc) Swapping: $(entries | awk '$2 == "prod" { print $1 }' | xargs) take prod"
         mkdir -p "$STATE_DIR"
         date +%s > "$SWAPPED"
     fi
