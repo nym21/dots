@@ -5,40 +5,41 @@ set -euo pipefail
 # Run this mini in MODE, or in the mode it has: install Bitview in it, restart
 # a workload whose build installed differs from the one it runs, and start
 # whatever is not running. A run with nothing new leaves a running mini alone.
-# fleet passes the version to pin, so servers sharing a tunnel run the same
-# one; without, it takes the newest. The first run asks for sudo, to have them
-# start at boot.
+# Given VERSION, it pins it; without, it takes the newest, or the mode's pin.
+# By hand only (a new mini's setup): a release installs the binary it built
+# for the mini's CPU instead, as no mini builds beside a serving Bitview. The
+# first run asks for sudo, to have them start at boot.
 # The tunnels restart too when they run an older cloudflared than the one
 # installed, or tunnels.sh as it was before it changed, and the whole node when Bitcoin Core runs an older binary than the
 # one Homebrew installed, so its upgrades take effect in fleet's order rather
 # than at the next reboot.
 #
-# With --build, it only installs them, restarting nothing, as ship fetch does
-# while the mini serves; with --restart, it only restarts and starts, as ship
-# apply does after; with --pending, it only prints what --restart would
-# restart, which fleet reads to know whether the mini's tunnels go down.
+# With --restart, it only restarts and starts, as ship apply does after an
+# update or a release's install of a new binary; with --pending, it only
+# prints what --restart would restart, which fleet reads to know whether the
+# mini's tunnels go down.
 
 SERVER_DIR="$(cd "$(dirname "$0")" && pwd)"
 
 usage() {
-    echo "Usage: $0 [--build] [release | prod | next | BRANCH | local [VERSION]]" >&2
+    echo "Usage: $0 [release | prod | next | BRANCH | local [VERSION]]" >&2
     echo "       $0 --restart | --pending" >&2
     exit 1
 }
 
 step=all
 case "${1:-}" in
-    --build | --restart | --pending)
+    --restart | --pending)
         step="${1#--}"
         shift
         ;;
 esac
 [ "$#" -le 2 ] || usage
-[ "$step" = all ] || [ "$step" = build ] || [ "$#" -eq 0 ] || usage
+[ "$step" = all ] || [ "$#" -eq 0 ] || usage
 
 source "$SERVER_DIR/crate.sh"
 
-if [ "$step" = all ] || [ "$step" = build ]; then
+if [ "$step" = all ]; then
     if [ "$#" -gt 0 ]; then
         mode="$1" pin="${2:-}"
     elif [ -r "$MODE_FILE" ]; then
@@ -57,7 +58,6 @@ if [ "$step" = all ] || [ "$step" = build ]; then
     mkdir -p "$(dirname "$MODE_FILE")"
     echo "$mode${pin:+ $pin}" > "$MODE_FILE"
 fi
-[ "$step" != build ] || exit 0
 
 # Whether CRATE's binary runs, but not the build installed, or in another
 # mode: another version, or commit of a branch, which a rebuild of the same one

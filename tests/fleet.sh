@@ -210,17 +210,13 @@ case "$cmd" in
         echo 0 > "$M/job"
         case "$cmd" in
             *"ship fetch"*)
-                # The mode and its pin, recorded once it built.
-                echo "$host" >> "$SIM/fetched"
+                # Everything but Bitview, which a release installs: here
+                # Homebrew's cloudflared. The job as fleet asked for it.
+                echo "$host ${cmd#*job.sh start }" >> "$SIM/fetched"
                 if [ -e "$M/fetch_fails" ]; then
                     echo 1 > "$M/job"
                 else
-                    args="${cmd#*ship fetch }"
-                    echo "${args%\'}" > "$M/mode"
-                    read -r _ pin _ < "$M/mode"
-                    echo "$pin" > "$M/installed"
                     cat "$SIM/cf_version" > "$M/cf_installed"
-                    if [ -e "$M/restart-on-fetch" ]; then echo "$pin" > "$M/running"; fi
                 fi
                 ;;
             *"ship apply"*) [ -z "$(pending)" ] || restart ;;
@@ -314,7 +310,6 @@ sim_setup() {
     done > "$SIM/pc/.tunnels"
     echo cf1 > "$SIM/cf_version"
     echo "$1" > "$SIM/pin.prod"
-    echo "$2" > "$SIM/pin.next"
     sim_mini m4-1 prod "$1" prod
     sim_mini m6-1 prod "$1" prod
     sim_mini m4-2 next "$2"
@@ -367,22 +362,40 @@ sim_final() {
         done
     done < <(grep '^group ' "$SIM/pc/fleet.conf")
 }
-# Whether no server of group a (m4-1 m6-1) built in any run since setup.
-sim_a_built_nothing() {
-    ! grep -qxE 'm4-1|m6-1' "$SIM/fetched"
+# Whether no server of group a (m4-1 m6-1) was readied in any run since setup.
+sim_a_untouched() {
+    ! grep -qE '^m[46]-1 ' "$SIM/fetched"
 }
-sim_soak_over() {
-    mkdir -p "$SIM/home/Library/Application Support/dots"
-    echo $(($(date +%s) - 3 * 3600)) > "$SIM/home/Library/Application Support/dots/swapped"
+# Whether SERVER was readied (ship fetch) since setup.
+fetched_on() {
+    grep -q "^$1 " "$SIM/fetched"
+}
+# A release's install of VERSION on SERVER...: its binary in place, which the
+# next ship apply starts (a release's own job restarts it at once).
+sim_install() {
+    local version="$1" server
+    shift
+    for server; do
+        echo "$version" > "$SIM/m/$server/installed"
+        echo "next $version" > "$SIM/m/$server/mode"
+    done
 }
 
-# Next moves: the next group builds and restarts in turn, prod untouched.
+# fleet update installs no Bitview: the next group keeps its version.
 sim_setup P0 N0
-echo N1 > "$SIM/pin.next"
-check "next's new commit reaches the next group" eval 'sim_fleet update && sim_final a N1'
+echo cf2 > "$SIM/cf_version"
+check "fleet update leaves Bitview as installed, updating the rest (cloudflared)" eval \
+    'sim_fleet update && sim_final a N0 && [ "$(cat "$SIM/m/m4-2/cf_running")" = cf2 ] && [ "$(cat "$SIM/m/m4-1/cf_running")" = cf1 ]'
+check "ship fetch is asked for no mode or version" eval \
+    '[ "$(grep -cE "^m[46]-2 .nice -n 10 [^ ]*/ship fetch.\$" "$SIM/fetched")" = 2 ] && [ "$(($(wc -l < "$SIM/fetched")))" = 2 ]'
+
+# A version a release installed on the next group starts there, prod untouched.
+sim_setup P0 N0
+sim_install N1 m4-2 m6-2
+check "a version a release installed starts on the next group" eval 'sim_fleet update && sim_final a N1'
 check "with the floors kept throughout" sim_floors
-check "the prod group building nothing and serving prod throughout" eval \
-    'sim_a_built_nothing && ! grep -q "prod:[^|]*m[46]-2@" "$EVENTS"'
+check "the prod group untouched and serving prod throughout" eval \
+    'sim_a_untouched && ! grep -q "prod:[^|]*m[46]-2@" "$EVENTS"'
 check "each server's Bitview gets its own address, the next group's here" \
     diff <(printf 'https://%s.bitview.space\n' m4-2 m6-2) <(cat "$SIM"/m/m4-2/public-url "$SIM"/m/m6-2/public-url)
 check "each mini keeping its own tunnel except while it restarts" [ ! -e "$SIM/own_lost" ]
@@ -396,8 +409,7 @@ sim_fleet tunnels
 : > "$EVENTS"
 echo N1 > "$SIM/pin.prod"
 check "prod's branch moved to what the next group runs swaps the groups" eval 'sim_fleet update && sim_final b P0'
-check "with nothing built anywhere, the group that left prod keeping its version (the soak)" \
-    eval '[ ! -s "$SIM/fetched" ] && grep -q "keeps what it runs" "$SIM/out"'
+check "the group that left prod keeping its version, the way back" eval '[ "$(cat "$SIM/m/m4-1/running")" = P0 ]'
 check "and the floors kept throughout" sim_floors
 check "prod's cache purged once, after the swap" eval \
     '[ "$(grep -cx prod "$SIM/purges")" = 1 ] && [ ! -e "$SIM/premature-purges" ]'
@@ -409,48 +421,51 @@ check "taking copies of the four stores, leaving m4-1's last" eval \
     '[ "$(awk "\$2 == \"clone\" { print \$1 }" "$SIM/audits" | xargs)" = "m6-2 m4-2 m6-1 m4-1" ]'
 check "fleet role names the new roles" eval \
     'sim_fleet role && [ "$(sort "$SIM/out" | xargs)" = "m4-1 next m4-2 prod m6-1 next m6-2 prod" ]'
-echo N2 > "$SIM/pin.next"
-check "next moving within the soak builds nothing" eval 'sim_fleet update && [ ! -s "$SIM/fetched" ] && sim_final b P0'
 echo P0 > "$SIM/pin.prod"
-check "prod pushed back within the soak swaps back at once, nothing built" eval \
-    'sim_fleet update && sim_final a N1 && [ ! -s "$SIM/fetched" ] && sim_floors'
-echo N1 > "$SIM/pin.prod"
-sim_fleet update
-sim_soak_over
-: > "$SIM/fetched"
-check "after the soak, the group that left prod builds next's newest" eval \
-    'sim_fleet update && sim_final b N2 && [ "$(sort -u "$SIM/fetched" | xargs)" = "m4-1 m6-1" ] && sim_floors'
+check "prod pushed back to what the group that left runs swaps back at once" eval \
+    'sim_fleet update && sim_final a N1 && sim_floors'
 
-# A promotion of a commit next does not run: the next group builds it first,
-# serving next only, then takes prod in the same run.
+# prod's branch at a commit no group runs: nothing moves, the run says so.
 sim_setup P0 N0
 echo C1 > "$SIM/pin.prod"
-echo N1 > "$SIM/pin.next"
+check "prod moved to a commit no group runs: prod stays, nothing installed, the run ends incomplete, saying so" eval \
+    'status_is 5 sim_fleet update && grep -qx prod "$SIM/m/m4-1/applied" && grep -qx prod "$SIM/m/m6-1/applied" &&
+     [ "$(cat "$SIM/m/m4-2/running")" = N0 ] && grep -q "which no group runs" "$SIM/out" && sim_floors'
+check "fleet status says so too" eval 'sim_fleet status; grep -q "which no group runs" "$SIM/out"'
+
+# A promotion of what the next group runs, after its install: IndexNow told
+# once, and killed after any change, a rerun ends the same.
+sim_install_promoted() {
+    sim_setup P0 N0
+    sim_install N1 m4-2 m6-2
+    sim_fleet update > /dev/null
+    rm -f "$SIM/changes"
+    : > "$EVENTS"
+    echo N1 > "$SIM/pin.prod"
+}
+sim_install_promoted
 mkdir -p "$SIM/home/Developer/mono/scripts" "$SIM/home/Library/Application Support/dots"
 printf '#!/bin/bash\necho "$1 $2" >> "$SIM/announced"\n' > "$SIM/home/Developer/mono/scripts/indexnow.sh"
 chmod +x "$SIM/home/Developer/mono/scripts/indexnow.sh"
 echo P0 > "$SIM/home/Library/Application Support/dots/indexnow-prod"
-check "prod moved past next: the next group builds prod's commit, then takes prod" eval \
-    'sim_fleet update && sim_final b P0 && sim_floors && sim_a_built_nothing'
+check "prod moved to what the next group was given: it takes prod" eval 'sim_fleet update && sim_final b P0 && sim_floors'
 check "IndexNow told once, of the old prod commit to the new, after the swap" \
-    [ "$(cat "$SIM/announced")" = "P0 C1" ]
+    [ "$(cat "$SIM/announced")" = "P0 N1" ]
 total="$(cat "$SIM/changes")"
 for at in $(seq 1 "$total"); do
     (
         SIM="$TMP/sim.$at"
-        sim_setup P0 N0
-        echo C1 > "$SIM/pin.prod"
-        echo N1 > "$SIM/pin.next"
+        sim_install_promoted
         KILL_AT="$at" sim_fleet update
         rm -f "$SIM/changes"
-        sim_fleet update && sim_floors && sim_final b P0 && sim_a_built_nothing &&
+        sim_fleet update && sim_floors && sim_final b P0 &&
             [ "$(grep -cx prod "$SIM/purges")" -ge 1 ] && [ ! -e "$SIM/premature-purges" ] || echo "$at" >> "$TMP/broken"
-    ) 2> /dev/null &
+    ) > /dev/null 2>&1 &
     [ $((at % 8)) -ne 0 ] || wait
 done
 wait
-check "killed after any of its $total changes (mid-build, mid-swap), a rerun ends the same, floors kept, prod purged" \
-    [ ! -e "$TMP/broken" ]
+check "killed after any of its $total changes (mid-swap), a rerun ends the same, floors kept, prod purged" \
+    eval '[ "$total" -gt 3 ] && [ ! -e "$TMP/broken" ]'
 
 # An audit copy that fails its check twice leaves prod where it is.
 sim_setup P0 N1
@@ -496,20 +511,25 @@ check "(cut short with prod half moved)" eval '! sim_final b P0 && grep -q "prod
 check "a rerun after prod's tunnels began to move finishes the swap without merging again" eval \
     'sim_fleet update && sim_final b P0 && sim_floors && [ "$(sort "$SIM/merged" | xargs)" = "m4-2 m6-2" ]'
 
-# A build that fails leaves prod where it is, and IndexNow untold.
+# A fetch that fails leaves that server as it is, and prod where it is.
 sim_setup P0 N0
-echo C1 > "$SIM/pin.prod"
 touch "$SIM/m/m6-2/fetch_fails"
-check "a next server whose build fails keeps the swap from happening" eval \
+check "a next server whose fetch fails is left as it is, the run fails, prod untouched" eval \
     '! sim_fleet update && grep -qx prod "$SIM/m/m4-1/applied" && grep -qx prod "$SIM/m/m6-1/applied" &&
-     ! grep -qx prod "$SIM/m/m4-2/applied" && sim_floors'
+     ! grep -qx prod "$SIM/m/m4-2/applied" && grep -qx m6-2 "$SIM/m/m6-2/applied" && sim_floors'
 
-# A prod server gone: the next group builds prod's commit and takes prod.
+# A prod server gone: a next group on prod's commit takes prod; one on another
+# commit can't, as nothing builds it there.
+sim_setup P0 P0
+touch "$SIM/m/m6-1/unreachable"
+check "a prod server that does not answer has a next group on prod's commit take prod" eval \
+    '! sim_fleet update && grep -qx prod "$SIM/m/m4-2/applied" && grep -qx prod "$SIM/m/m6-2/applied" &&
+     ! grep -qx prod "$SIM/m/m4-1/applied"'
 sim_setup P0 N0
 touch "$SIM/m/m6-1/unreachable"
-check "a prod server that does not answer has the next group build prod's commit and take prod" eval \
-    '! sim_fleet update && grep -qx prod "$SIM/m/m4-2/applied" && grep -qx prod "$SIM/m/m6-2/applied" &&
-     [ "$(cat "$SIM/m/m4-2/running")" = P0 ] && ! grep -qx prod "$SIM/m/m4-1/applied" && sim_floors'
+check "and a next group on another commit stays next, nothing built, the run failing" eval \
+    '! sim_fleet update && grep -qx prod "$SIM/m/m4-1/applied" && ! grep -qx prod "$SIM/m/m4-2/applied" &&
+     [ "$(cat "$SIM/m/m4-2/running")" = N0 ]'
 
 # A next server gone: no swap, prod untouched, the run fails.
 sim_setup P0 N1
@@ -536,13 +556,12 @@ printf '#!/bin/bash\ncase "$1" in status) echo "held: bench since 2026-11-23T09:
     > "$SIM/home/Developer/brain/bin/m6-2-lock"
 chmod +x "$SIM/home/Developer/brain/bin/m6-2-lock"
 check "a held next server keeps its group off prod, untouched" eval \
-    'sim_fleet update && grep -qx prod "$SIM/m/m4-1/applied" && ! grep -qx m6-2 "$SIM/fetched" && sim_floors'
-echo N2 > "$SIM/pin.next"
+    'sim_fleet update && grep -qx prod "$SIM/m/m4-1/applied" && ! fetched_on m6-2 && sim_floors'
 echo P0 > "$SIM/pin.prod"
-check "a run that would build on it stops with status 4" eval \
-    'status_is 4 sim_fleet update && grep -qx fleet-auto "$SIM/takes" && ! grep -qx m6-2 "$SIM/fetched"'
-check "while the holder's own run, with --force, builds on it" eval \
-    'rm -f "$SIM/takes" && sim_fleet update --force m6-2 && grep -qx m6-2 "$SIM/fetched" && [ ! -e "$SIM/takes" ]'
+check "fleet update leaves it alone, taking no hold, saying so" eval \
+    'sim_fleet update && [ ! -e "$SIM/takes" ] && ! fetched_on m6-2 && grep -q "m6-2 is held for timed work: left alone" "$SIM/out"'
+check "while the holder's own run, with --force, updates it" eval \
+    'sim_fleet update --force m6-2 && fetched_on m6-2 && [ ! -e "$SIM/takes" ]'
 
 # A release's own hold on a next server, named in FLEET_HOLDER.
 sim_setup P0 N1
@@ -560,7 +579,7 @@ check "a hold named in FLEET_HOLDER is fleet's own: its group takes prod, the lo
 # (HOLDER: a hold each lock starts with.)
 sim_locks() {
     sim_setup P0 N0
-    echo N1 > "$SIM/pin.next"
+    sim_install N1 m4-2 m6-2
     echo 4 > "$SIM/m/m4-2/recompute"
     echo 12 > "$SIM/m/m6-2/recompute"
     mkdir -p "$SIM/home/Developer/brain/bin"
@@ -590,10 +609,6 @@ sim_locks release-1
 check "a release's holds stay through its restarts" eval \
     'FLEET_HOLDER=release-1 sim_fleet update && sim_final a N1 && ! grep -q "hold of" "$EVENTS" &&
      [ "$(cat "$SIM/lock-m4-2")" = release-1 ] && [ "$(cat "$SIM/lock-m6-2")" = release-1 ]'
-sim_locks release-1
-check "a release's holds named in FLEET_LET_GO end once each serves" eval \
-    'FLEET_HOLDER=release-1 FLEET_LET_GO=release-1 sim_fleet update && sim_final a N1 &&
-     [ "$(line "^m4-2: hold of release-1 ends")" -lt "$(line "^m6-2: serving again")" ] && [ ! -s "$SIM/lock-m4-2" ] && [ ! -s "$SIM/lock-m6-2" ]'
 rm -f "$SIM/home/Developer/brain/bin/"m[46]-2-lock
 
 # Prod never restarts.
@@ -613,7 +628,7 @@ check "an unobserved holder blocks only its tunnels from purging" eval \
 broken=''
 for at in 1 2 3 4 5 6; do
     sim_setup P0 N0
-    echo N1 > "$SIM/pin.next"
+    sim_install N1 m4-2 m6-2
     echo "$at" > "$SIM/m/m6-2/fail_state"
     sim_fleet update
     sim_floors && sim_fleet update && sim_final a N1 || broken="$broken $at"
@@ -631,13 +646,12 @@ sim_fleet update
 check "the next group's workloads from before tunnels.sh's state restart in turn, within two runs" eval \
     'sim_floors && { sim_final a N0 || { sim_fleet update && sim_floors && sim_final a N0; }; }'
 
-# A next mini whose build failed takes its tunnels back on its old build.
+# A next mini whose fetch failed takes its tunnel back.
 sim_setup P0 N0
-echo N1 > "$SIM/pin.next"
 touch "$SIM/m/m4-2/fetch_fails"
 sim_fleet update
 rm "$SIM/m/m4-2/fetch_fails"
-check "a mini whose fetch failed, restarted, takes its tunnel back on its old build" eval \
+check "a mini whose fetch failed, restarted, takes its tunnel back" eval \
     'sim_fleet restart m4-2 && sim_floors && grep -qx m4-2 "$SIM/m/m4-2/applied"'
 
 # A cache-affecting change on the next group purges its own hosts alone, at the same build.

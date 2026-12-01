@@ -151,9 +151,10 @@ Running server setup again reinstalls the workaround.
 ## Workloads
 
 The workstation decides what each mini runs: `pc/fleet.conf` gives each its
-mode and tunnels, and `fleet update` hands a mini its part, then runs
-`ship fetch` and `ship apply` there (see the [main README](../README.md#servers)). A mini keeps
-what it was given, so it boots and serves without the workstation.
+tunnels, a release installs the Bitview it built for the mini's CPU, and
+`fleet update` runs `ship fetch` and `ship apply` there for the rest (see the
+[main README](../README.md#servers)). A mini keeps what it was given, so it
+boots and serves without the workstation.
 
 Every mini runs the same setup, and the mode is the only difference: Bitview
 comes from crates.io (**release**), from a branch of the official
@@ -168,14 +169,15 @@ Bitview records the mode and build it runs in
 `~/.config/dots/running`; its mode, version and commit decide a restart, so a rebuild of the same one needs
 none, and cargo builds a version only once, the crate's own binary alone, as
 one behind a feature, such as bitviewd 0.12.2's `bitview-bindgen`, would have
-it build the package again on every install. `ship update` runs it, taking the newest crates.io release in release and a
-branch's newest commit, unless `fleet update` pinned a version, as it does so
-that servers sharing a tunnel run the same one. Given a mode, as in
-`ship install next`, it switches the mini to it until `fleet update` sets it
-back. `ship fetch` only builds it, among the rest of the update, restarting
-nothing, as `fleet update` has the next group's servers do at once (never a
-server serving prod, whose role fleet gives it apart from its mode); `ship
-apply` then only restarts.
+it build the package again on every install. It is run by hand, as for a new
+mini, taking the newest crates.io release in release and a branch's newest
+commit, or the version given; given a mode, as in `ship install next`, it
+switches the mini to it. Nothing else builds Bitview on a mini, as a build
+beside a serving Bitview stalls it: a release builds it on the workstation
+for each mini's CPU and installs it in place of cargo's, the records naming
+its commit and version (brain's `fleet-build/release/install.sh`). `ship
+update` and `ship fetch` leave Bitview as it is installed; `ship apply`
+restarts what runs another build than the one installed.
 The first run asks for `sudo` to install `com.local.workloads`, which starts the
 workloads at boot.
 

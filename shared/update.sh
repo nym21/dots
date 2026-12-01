@@ -3,17 +3,17 @@ set -euo pipefail
 
 # ship update: bring this Mac up to date and restart only what changed. It
 # pulls dots and runs the version pulled, then updates Homebrew, Rust, and the
-# listed Cargo tools; on a server also Rex and the workloads, within the
-# mini's mode; macOS last, which restarts the Mac when it installs.
+# listed Cargo tools; on a server also Rex, restarting the workloads that run
+# something other than what is installed; macOS last, which restarts the Mac
+# when it installs. It never installs Bitview: ship install does, by hand, and
+# a release installs the binary it built for the mini's CPU (fleet's header).
 #
 # On a server it is two halves, which fleet runs apart: every server readies at
 # once while all serve, and only then does each restart, in turn, for seconds.
 #
 #   update.sh --fetch     ship fetch: ready everything, restarting nothing:
 #                         Homebrew, Rust, the Cargo tools, Rex's newest build,
-#                         Bitview in the mini's mode, or
-#                         in MODE [PIN] when given, as fleet does, the
-#                         cleanup, Apple's updates but macOS, and macOS's
+#                         the cleanup, Apple's updates but macOS, and macOS's
 #                         downloaded
 #   update.sh --apply     ship apply: restart only what runs something other
 #                         than what is installed, and start what is not running
@@ -27,11 +27,11 @@ ROLE="$(cat "$HOME/.config/dots/role")"
 step=all
 case "$#:${1:-}" in
     0:) ;;
-    *:--fetch) step=fetch ;;
+    1:--fetch) step=fetch ;;
     1:--apply) step=apply ;;
     1:--pending) step=pending ;;
     *)
-        echo "Usage: $0 [--fetch [MODE [PIN]] | --apply | --pending]" >&2
+        echo "Usage: $0 [--fetch | --apply | --pending]" >&2
         exit 1
         ;;
 esac
@@ -124,8 +124,6 @@ case "$ROLE" in
         if [ -r "$SERVER_DIR/.rex-feed" ]; then
             "$SERVER_DIR/rex.sh" --download
         fi
-        # Within the mode this mini has, or the one fleet gives with --fetch.
-        "$SERVER_DIR/install.sh" --build "${@:2}"
         ;;
 esac
 

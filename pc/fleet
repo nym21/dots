@@ -15,8 +15,8 @@ set -euo pipefail
 #                              password, and the Rex app's forwards
 #   fleet status [SERVER...]   one line per server, its role, and what differs from fleet.conf
 #   fleet role [SERVER]        each server's role now, or SERVER's: prod or next
-#   fleet update [SERVER...]   bring the next group to its newest version, or the
-#                              commit pin-next holds, and swap the groups when it
+#   fleet update [SERVER...]   bring the next group's systems up to date, Bitview
+#                              left as installed, and swap the groups when it
 #                              serves what prod's branch names
 #   fleet restart [SERVER...]  stop and start the servers' workloads cleanly
 #   fleet reboot [SERVER...]   restart the servers themselves, cleanly, in turn
@@ -35,18 +35,20 @@ set -euo pipefail
 # work on each server before they change it, and stop at one someone holds,
 # naming the holder; with --force they go on over it (hold).
 #
-# One group serves prod and never builds nor restarts: a build beside a
-# serving Bitview stalls it (brain notes stalls-20261123). The others serve
-# next, and only they build, each server for its own CPU. Prod is the group
-# whose servers all serve the commit prod's branch names (assign); promoting
-# a commit next runs moves prod's tunnels to that group in seconds (a swap),
-# and pushing prod back to what the other group still runs swaps back.
+# One group serves prod and never restarts. The others serve next, for
+# releases' installs and benches. No server builds Bitview: a release builds
+# it on the workstation for each CPU and installs it on the next group (brain's
+# fleet-build/release/install.sh), as a build beside a serving Bitview stalls
+# it (brain notes stalls-20261123). Prod is the group whose servers all serve
+# the commit prod's branch names (assign); promoting a commit next runs moves
+# prod's tunnels to that group in seconds (a swap), and pushing prod back to
+# what the other group still runs swaps back.
 # Prod's tunnels keep their floor of servers holding them ready, a whole
 # group: a server leaves one only while the others holding it ready, counted
 # just before, number at least that. The next group serves only each server's
-# own tunnel, for releases' installs and benches. An
-# update pins one version per role, readies the next group's servers at once,
-# then restarts them at once, each leaving its tunnels first, counting those
+# own tunnel. An update readies the next group's
+# servers at once (Homebrew, Rust, Rex, macOS: everything but Bitview), then
+# restarts what that changed on them at once, each leaving its tunnels first, counting those
 # already gone, and letting its hold go once it serves; they take their
 # tunnels back once all serve (converge). A server that cannot get ready, or cannot leave, is left as
 # it is and the run fails; a rerun after any stop starts from what the
@@ -93,17 +95,14 @@ DOMAIN=bitview.space
 SITE=http://localhost:3110
 export CF_QUIET=1
 # Where fleet keeps its state, which a cache cleaner leaves alone: the lock,
-# the tunnel cache records, the last swap's time, and fleet health's last
+# the tunnel cache records, the last swap's time (from which a release waits
+# before it installs over the group that left prod), and fleet health's last
 # check and failing streaks.
 STATE_DIR="$HOME/Library/Application Support/dots"
 PURGED="$STATE_DIR/purged"
 SWAPPED="$STATE_DIR/swapped"
-PINNED="$STATE_DIR/pin-next"
-# How long the group that left prod keeps what it ran, so pushing prod's
-# branch back to it swaps back at once, before it builds next's newest.
-soak=$((2 * 3600))
 # Brain's locks for timed work on a server, LOCKS/SERVER-lock, which fleet
-# takes before it builds on, restarts or swaps to a server that has one.
+# takes before it updates, restarts or swaps to a server that has one.
 LOCKS="$HOME/Developer/brain/bin"
 
 # cf caches the account in .cloudflare where it runs, so it runs in fleet's
@@ -972,19 +971,11 @@ clear_passwords() {
     done
 }
 
-# The version to install from BRANCH, its commit, resolved once per run.
+# The commit BRANCH names, resolved once per run.
 resolve() {
     local commit
     commit="$(git ls-remote https://github.com/bitcoinresearchkit/mono "refs/heads/$1" | cut -f 1)"
     [ -n "$commit" ] && echo "$commit"
-}
-
-# Whether PINNED holds next at a commit, which a release writes for its roll and
-# removes after it (brain's fleet-build/release.sh), until prod runs it.
-pinned() {
-    [ -s "$PINNED" ] || return 1
-    grep -Exq '[0-9a-f]{40}' "$PINNED" || { echo "$PINNED holds no commit." >&2; exit 1; }
-    [ "$(cat "$PINNED")" != "$(cat "$work/pin.prod")" ]
 }
 
 # The last of what SERVER's fetch said of a macOS update: downloaded or not.
@@ -1006,24 +997,20 @@ download_macos() {
 # Ready SERVER... at once, while each still serves: give each its own address
 # if it has its own tunnel (its Bitview names it in each answer from its next
 # start, so clients reaching it through a shared hostname stay on it), and run
-# ship fetch there in its role at the run's versions, which builds them natively,
-# recording them once they built,
-# updates Homebrew, Rust, and Rex, restarting nothing, then download a macOS
-# update with its password. Each is a job of the server's own, which finishes
+# ship fetch there, which updates Homebrew, Rust, and Rex, building and
+# restarting nothing, then download a macOS update with its password. Each is a job of the server's own, which finishes
 # there whatever happens to this Mac or the connection, as when it sleeps. The
 # servers that fail are listed in $work/unready.
 fetch() {
-    local server mode pin url note pids=() i
+    local server url note pids=() i
     echo "== $(utc) Readying $* at once, while they serve..."
     for server; do
-        read -r _ mode _ < <(entries "$server")
-        pin="$(cat "$work/pin.$mode")"
         url=''
         case " $(tunnels_of "$server") " in *" $server "*) url="https://$server.$DOMAIN" ;; esac
         {
             on "$server" 'git -C ~/Developer/dots pull -q --ff-only' &&
                 on "$server" "bash -c 'mkdir -p ~/.config/dots && echo $url > ~/.config/dots/public-url'" &&
-                detach "$server" "nice -n 10 $SHIP fetch $mode $pin" &&
+                detach "$server" "nice -n 10 $SHIP fetch" &&
                 follow_job "$server" "$fetch_timeout" &&
                 download_macos "$server"
         } >"$work/fetch.$server" 2>&1 &
@@ -1053,10 +1040,8 @@ fetch() {
 # failure stops the run once all have ended; else they take their tunnels
 # back (converge).
 update_servers() {
-    local server mode pin pending macos going='' pids=() job failed=''
+    local server pending macos going='' pids=() job failed=''
     for server; do
-        read -r _ mode _ < <(entries "$server")
-        pin="$(cat "$work/pin.$mode")"
         if ! pending="$(on "$server" "$SHIP apply --pending")"; then
             leave "$server" "$server does not answer"
             continue
@@ -1065,7 +1050,7 @@ update_servers() {
         if grep -qx "$server" "$work/checked" 2>/dev/null && [ -n "$(macos_note "$server")" ]; then
             macos=1
         fi
-        echo "== $(utc) $server: $mode${pin:+ $pin}${pending:+, restarting $pending}"
+        echo "== $(utc) $server${pending:+: restarting $pending}"
         if [ -n "$pending$macos" ]; then
             if ! down "$server"; then
                 leave "$server" "$server keeps its tunnels"
@@ -1089,7 +1074,7 @@ update_servers() {
 
 # Restart SERVER, its tunnels already down when it RESTARTS, with ship apply,
 # which restarts only what runs an older build than the one installed and
-# starts what is not running. Once it serves the run's version: its Tailscale
+# starts what is not running. Once it serves: its Tailscale
 # daemon, its macOS update (MACOS), and macOS's automatic updates off; then,
 # if it restarted, its hold ends (let_go). Exits failing where the run would
 # stop; what leaves it incomplete marks $work/incomplete.SERVER.
@@ -1100,7 +1085,7 @@ apply_server() {
         echo "$server: ship apply failed; see above." >&2
         exit 1
     fi
-    wait_updated "$server"
+    wait_serving "$server"
     update_tailscaled "$server"
     [ -z "$macos" ] || update_macos "$server"
     updates_off "$server"
@@ -1108,20 +1093,17 @@ apply_server() {
     [ -z "$incomplete" ] || : > "$work/incomplete.$server"
 }
 
-# End the hold on SERVER, which serves again after its restart, so timed work
-# waiting for it need not wait for the rest of the run: fleet's own, or the
-# caller's when it names it in FLEET_LET_GO (a release's install; its roll
-# keeps FLEET_HOLDER's holds through the swap). A failed release only warns:
-# the server serves, and the run's end (unhold) or the holder releases it.
+# End fleet's own hold on SERVER, which serves again after its restart, so
+# timed work waiting for it need not wait for the rest of the run; a hold of
+# FLEET_HOLDER's stays (a release keeps it through its swap). A failed release
+# only warns: the server serves, and the run's end (unhold) releases it.
 let_go() {
-    local by
-    by="$(holder "$1")"
-    [ "$by" = fleet-auto ] || [ "$by" = "${FLEET_LET_GO:-fleet-auto}" ] || return 0
-    if "$LOCKS/$1-lock" release "$by" >/dev/null; then
+    [ "$(holder "$1")" = fleet-auto ] || return 0
+    if "$LOCKS/$1-lock" release fleet-auto >/dev/null; then
         : > "$work/let-go.$1"
-        echo "$1: serves; its hold ($by) ends."
+        echo "$1: serves; its hold (fleet-auto) ends."
     else
-        echo "$1: serves, but its hold ($by) did not end; see above." >&2
+        echo "$1: serves, but its hold (fleet-auto) did not end; see above." >&2
     fi
 }
 
@@ -1146,21 +1128,6 @@ updates_off() {
     if ! lend_password "$server" || ! detach "$server" "$UPDATES_OFF" || ! follow_job "$server"; then
         echo "$server: macOS's automatic updates are still on; see above." >&2
         incomplete=1
-    fi
-}
-
-# Wait until SERVER serves again after its update. Serving is not enough: it
-# must run the run's version, or its update did not take. (Read from SERVER
-# alone: the others restart meanwhile.)
-wait_updated() {
-    local server="$1" mode pin
-    read -r _ mode _ < <(entries "$server")
-    pin="$(cat "$work/pin.$mode")"
-    wait_serving "$server"
-    if [ -n "$pin" ] && ! on "$server" 'cat ~/.config/dots/running/bitviewd' 2>/dev/null |
-        awk -v pin="$pin" '$1 == "bitviewd" && index($0, "rev=" pin) { found = 1 } END { exit !found }'; then
-        echo "$server serves, but not $pin; stopping here." >&2
-        exit 1
     fi
 }
 
@@ -1262,7 +1229,7 @@ locked=''
 # through, and update and swap call first for all the servers they will
 # change: brain's lock for timed work on each SERVER... that has one, taken as
 # fleet-auto until this run ends (-p, kill -9 included; unhold releases it
-# sooner), so fleet never builds on, restarts or swaps to a server someone
+# sooner), so fleet never updates, restarts or swaps to a server someone
 # times, nor does timed work start on one fleet is changing. It waits a
 # second for it; then the run stops with status 4, naming the holder.
 # --force skips the gate, as for the holder running fleet on its own server. A
@@ -1295,7 +1262,7 @@ unhold() {
 }
 
 # Converge, the tunnels moving to the other group first when assign found a
-# swap due: its servers held, and the time noted, from which the soak counts.
+# swap due: its servers held, and the time noted (SWAPPED).
 swap() {
     if [ -n "$swapping" ]; then
         # shellcheck disable=SC2046
@@ -1333,7 +1300,7 @@ announce_pages() {
 }
 
 update() {
-    local server tunnel kept='' pin ready
+    local server tunnel kept='' ready
     lock
     cf_logged_in
     fetch_tokens
@@ -1348,29 +1315,12 @@ update() {
     work="$(mktemp -d)"
     trap 'unhold; clear_passwords; rm -rf "$work" "$LOCK"' EXIT
     roles
-    # The next group's version: prod's while the prod group does not run it,
-    # which the next group then takes prod on; next's newest otherwise, or the
-    # pinned commit, but not within the soak after a swap, while the group that
-    # left prod keeps what it ran, from the swap this run makes on.
-    if ! all_at prod "$(cat "$work/pin.prod")"; then
-        cp "$work/pin.prod" "$work/pin.next"
-    elif [ -n "$swapping" ] || [ $(($(date +%s) - $(cat "$SWAPPED" 2>/dev/null || echo 0))) -lt "$soak" ]; then
-        echo "== The next group keeps what it runs: prod swapped less than $((soak / 3600)) hours ago."
-    elif pinned; then
-        cp "$PINNED" "$work/pin.next"
-        echo "== The next group takes the pinned $(cut -c1-8 "$PINNED") ($PINNED)."
-    elif ! resolve next > "$work/pin.next"; then
-        echo "Could not find next's commit." >&2
-        exit 1
-    fi
-    pin="$(cat "$work/pin.next" 2>/dev/null || :)"
+    unserved || incomplete=1
     for server in $(order "$@"); do
         if [ "$(role_of "$server")" != next ]; then
             [ "$#" -eq 0 ] || echo "$server serves prod, so it updates once it is next."
-        elif [ -z "$pin" ]; then
-            :
-        elif [ -z "${force:-}" ] && at_pin "$server" "$pin" && held "$server"; then
-            echo "$server is held for timed work and has its version: left alone."
+        elif [ -z "${force:-}" ] && held "$server"; then
+            echo "$server is held for timed work: left alone."
         else
             kept="$kept $server"
         fi
@@ -1394,7 +1344,7 @@ update() {
         done
         # shellcheck disable=SC2086
         [ -z "$ready" ] || update_servers $ready
-        # A group that now serves prod's pin takes prod.
+        # A group that serves prod's pin again takes prod.
         probe
         assign
         swap
@@ -1631,7 +1581,7 @@ tunnels_log() {
 }
 
 status() {
-    local work server role tunnels line tunnel versions pin behind waiting
+    local work server role tunnels line tunnel versions waiting
     work="$(mktemp -d)"
     trap 'rm -rf "$work"' RETURN
     roles
@@ -1664,21 +1614,24 @@ status() {
             echo "$tunnel serves more than one version; run fleet update"
         fi
     done
-    # What prod's branch names and the prod group does not run yet, and what
-    # next has newer than the next group.
-    for role in prod next; do
-        if [ "$role" = prod ]; then
-            pin="$(cat "$work/pin.prod")"
-        elif pinned; then
-            pin="$(cat "$PINNED")"
-            echo "next is pinned to ${pin:0:8} ($PINNED)"
-        else
-            pin="$(resolve next 2>/dev/null)" || continue
-        fi
-        behind="$(entries "$@" | awk -v role="$role" '$2 == role { print $1 }' | while read -r server; do
-            if answered "$server" && ! at_pin "$server" "$pin"; then echo "$server"; fi; done | xargs)"
-        [ -z "$behind" ] || echo "$role has ${pin:0:8}, which $behind do not run; run fleet update"
-    done
+    unserved || true
+}
+
+# Say so, failing, when prod's branch names a commit no group runs on every
+# server: no group can take prod on it (assign), and fleet builds nothing, so a
+# release installs it (brain's fleet-build/release/install.sh). A group that
+# runs it but cannot take prod yet (held, busy, catching up) is waited for.
+unserved() {
+    local pin group servers server
+    pin="$(cat "$work/pin.prod")"
+    while read -r group servers; do
+        for server in $servers; do
+            at_pin "$server" "$pin" || continue 2
+        done
+        return 0
+    done < <(groups)
+    echo "prod has ${pin:0:8}, which no group runs; a release installs it." >&2
+    return 1
 }
 
 # cf, with which fleet init changes Cloudflare and fleet update purges its
