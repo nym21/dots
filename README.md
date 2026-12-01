@@ -384,14 +384,12 @@ restart nothing by themselves: a macOS update, which restarts, or a background
 download mid-benchmark would spoil a run, so Apple's updates come only through
 `ship update` and `fleet update`.
 
-`SplatEnabled` (Background Security Improvements, each of which restarts the
-Mac) is left as it is pending Apple's documentation, and `ConfigDataInstall`
-(XProtect and other config data) is on until we have our own path that installs
-it; there is none yet. The script still lists both, so a run of it as committed
-turns them off; the 2026-12-01 runs on m6-2, m4-1 and m6-1 skipped them (m6-2
-and m4-1 already had `ConfigDataInstall` and `SplatEnabled` at 0, m6-1 has
-`SplatEnabled` on and `ConfigDataInstall` unset). m4-2 is pending, held by
-another job.
+`ConfigDataInstall` (XProtect and other config data) and `SplatEnabled`
+(background security patches) stay on, as dots has no install path of its own
+for them yet and `SplatEnabled`'s meaning is unconfirmed; the script leaves
+them alone. All minis keep both on: m6-2 and m4-1 were set on 2026-12-01, m6-1
+has `SplatEnabled` on and `ConfigDataInstall` unset (reads as on). m4-2 gets
+`updates-off.sh` after its holds.
 
 ### Status and alerts
 

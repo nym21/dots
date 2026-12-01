@@ -5,10 +5,8 @@ set -euo pipefail
 # updates come only through ship update and fleet update, at a time fleet
 # chooses, as a restart or a background install mid-benchmark would spoil it.
 # Each key is set off, never left unset, as an unset key reads as on (macOS
-# 15.4 turned automatic installs on where it was unset). SplatEnabled is the
-# Background Security Improvements' "Automatically Install" (Apple's name for
-# them was splat), each of which restarts the Mac. Off too: macOS's own
-# downloads and XProtect's background data, as they run during benchmarks.
+# 15.4 turned automatic installs on where it was unset). Off too: macOS's own
+# downloads, as they run during benchmarks.
 #
 #   updates-off.sh            set them, as root: lent the password, or asking
 #   updates-off.sh --stdinpass   the same, the password on standard input
@@ -20,12 +18,12 @@ set -euo pipefail
 # shellcheck source=shared/lent.sh
 source "$(dirname "$(readlink -f "$0")")/../shared/lent.sh" "$@"
 
+# ConfigDataInstall (XProtect and config data) and SplatEnabled (background security patches) stay on: dots has no
+# install path of its own for them yet, and SplatEnabled's meaning is unconfirmed.
 KEYS=(
     "/Library/Preferences/com.apple.SoftwareUpdate AutomaticallyInstallMacOSUpdates"
     "/Library/Preferences/com.apple.SoftwareUpdate AutomaticDownload"
     "/Library/Preferences/com.apple.SoftwareUpdate CriticalUpdateInstall"
-    "/Library/Preferences/com.apple.SoftwareUpdate ConfigDataInstall"
-    "/Library/Preferences/com.apple.SoftwareUpdate SplatEnabled"
     "/Library/Preferences/com.apple.commerce AutoUpdate"
 )
 
