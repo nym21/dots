@@ -1,6 +1,6 @@
 {
   "env": {
-    "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "250000"
+    "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "400000"
   },
   "modelSettings": {
     "claude-opus-5-5": {
