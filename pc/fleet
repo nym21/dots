@@ -1104,14 +1104,19 @@ apply_server() {
 }
 
 # End the hold on SERVER, which serves again after its restart, so timed work
-# waiting for it need not wait for the rest of the run: fleet's own, or the one
-# FLEET_HOLDER lent it (a release's install; its roll restarts nothing, so it
-# keeps its holds through the swap).
+# waiting for it need not wait for the rest of the run: fleet's own, or the
+# caller's when it names it in FLEET_LET_GO (a release's install; its roll
+# keeps FLEET_HOLDER's holds through the swap). A failed release only warns:
+# the server serves, and the run's end (unhold) or the holder releases it.
 let_go() {
     local by
     by="$(holder "$1")"
-    if [ "$by" = fleet-auto ] || { [ -n "${FLEET_HOLDER:-}" ] && [ "$by" = "$FLEET_HOLDER" ]; }; then
-        "$LOCKS/$1-lock" release "$by" >/dev/null && : > "$work/let-go.$1" && echo "$1: serves; its hold ($by) ends."
+    [ "$by" = fleet-auto ] || [ "$by" = "${FLEET_LET_GO:-fleet-auto}" ] || return 0
+    if "$LOCKS/$1-lock" release "$by" >/dev/null; then
+        : > "$work/let-go.$1"
+        echo "$1: serves; its hold ($by) ends."
+    else
+        echo "$1: serves, but its hold ($by) did not end; see above." >&2
     fi
 }
 
@@ -1121,7 +1126,12 @@ let_go() {
 updates_off() {
     local server="$1" status=0
     on "$server" "$UPDATES_OFF --check" 2>/dev/null || status=$?
-    [ "$status" -eq 1 ] || return 0
+    [ "$status" -ne 0 ] || return 0
+    if [ "$status" -ne 1 ]; then
+        echo "$server: $UPDATES_OFF --check exited $status, so whether macOS updates by itself is unknown." >&2
+        incomplete=1
+        return 0
+    fi
     if ! grep -qx "$server" "$work/checked" 2>/dev/null; then
         echo "$server: macOS's automatic updates wait for its password, which fleet init gives, to be turned off." >&2
         incomplete=1
@@ -1258,13 +1268,16 @@ hold() {
     local server
     [ -z "${force:-}" ] || return 0
     for server; do
-        if [ ! -x "$LOCKS/$server-lock" ] || grep -qx "$server" "$work/held" 2>/dev/null ||
+        # (A server let go earlier in this run is held again.)
+        if [ ! -x "$LOCKS/$server-lock" ] ||
+            { grep -qx "$server" "$work/held" 2>/dev/null && [ ! -e "$work/let-go.$server" ]; } ||
             { [ -n "${FLEET_HOLDER:-}" ] && [ "$(holder "$server")" = "$FLEET_HOLDER" ]; }; then continue; fi
         if ! "$LOCKS/$server-lock" take fleet-auto 1 -p $$ >/dev/null; then
             echo "$server is held for timed work ($("$LOCKS/$server-lock" status | head -1)); stopping here (--force goes on over it)." >&2
             exit 4
         fi
-        echo "$server" >> "$work/held"
+        rm -f "$work/let-go.$server"
+        grep -qx "$server" "$work/held" 2>/dev/null || echo "$server" >> "$work/held"
     done
 }
 unhold() {

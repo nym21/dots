@@ -255,8 +255,9 @@ fleet on its own server (`fleet reboot --force m6-2` before a bench). A held
 server that needs no new build is left alone, and a group with a held server
 never takes prod. A release
 holds next from each server's update to the swap and names its hold in
-`FLEET_HOLDER`: fleet changes those servers, swaps to them, and lets go of a
-server it restarted once it serves, as if the holds were its own. Nothing in `fleet.conf` changes for a hold.
+`FLEET_HOLDER`: fleet changes those servers and swaps to them as if the holds
+were its own, and keeps them. fleet's own hold on a server it restarted ends
+once it serves; the caller's too when it names it in `FLEET_LET_GO`. Nothing in `fleet.conf` changes for a hold.
 
 ### Setting up
 

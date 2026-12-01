@@ -556,22 +556,29 @@ check "a hold named in FLEET_HOLDER is fleet's own: its group takes prod, the lo
 
 # The next group restarts at once, each let go once it serves: m6-2 re-indexes
 # three times as long, and the locks log their takes and releases as events.
-sim_setup P0 N0
-echo N1 > "$SIM/pin.next"
-echo 6 > "$SIM/m/m6-2/recompute"
-mkdir -p "$SIM/home/Developer/brain/bin"
-for server in m4-2 m6-2; do
-    printf '#!/bin/bash
-f="$SIM/lock-%s"
-case "$1" in
-status) if [ -s "$f" ]; then echo "held: $(cat "$f") since x"; else echo free; fi ;;
-take) echo "$2" > "$f" ;;
-release) [ "$(cat "$f" 2>/dev/null)" = "$2" ] || exit 1; : > "$f"; echo "%s: hold of $2 ends" >> "$SIM/events" ;;
-esac
-' \
-        "$server" "$server" > "$SIM/home/Developer/brain/bin/$server-lock"
-    chmod +x "$SIM/home/Developer/brain/bin/$server-lock"
-done
+# (sleep does nothing here: m4-2's polls outlast the start of m6-2's job.)
+# (HOLDER: a hold each lock starts with.)
+sim_locks() {
+    sim_setup P0 N0
+    echo N1 > "$SIM/pin.next"
+    echo 4 > "$SIM/m/m4-2/recompute"
+    echo 12 > "$SIM/m/m6-2/recompute"
+    mkdir -p "$SIM/home/Developer/brain/bin"
+    for server in m4-2 m6-2; do
+        printf '#!/bin/bash
+    f="$SIM/lock-%s"
+    case "$1" in
+    status) if [ -s "$f" ]; then echo "held: $(cat "$f") since x"; else echo free; fi ;;
+    take) echo "$2" > "$f" ;;
+    release) [ "$(cat "$f" 2>/dev/null)" = "$2" ] || exit 1; : > "$f"; echo "%s: hold of $2 ends" >> "$SIM/events" ;;
+    esac
+    ' \
+            "$server" "$server" > "$SIM/home/Developer/brain/bin/$server-lock"
+        chmod +x "$SIM/home/Developer/brain/bin/$server-lock"
+    done
+    [ -z "${1:-}" ] || for server in m4-2 m6-2; do echo "$1" > "$SIM/lock-$server"; done
+}
+sim_locks
 line() { grep -n "$1" "$EVENTS" | head -1 | cut -d : -f 1; }
 check "both next servers restart before either serves again" eval \
     'sim_fleet update && sim_final a N1 && sim_floors &&
@@ -579,6 +586,14 @@ check "both next servers restart before either serves again" eval \
 check "m4-2, serving first, is let go before m6-2 serves; both let go once" eval \
     '[ "$(line "^m4-2: hold of fleet-auto ends")" -lt "$(line "^m6-2: serving again")" ] &&
      [ "$(grep -c "hold of fleet-auto ends" "$EVENTS")" = 2 ] && [ ! -s "$SIM/lock-m4-2" ] && [ ! -s "$SIM/lock-m6-2" ]'
+sim_locks release-1
+check "a release's holds stay through its restarts" eval \
+    'FLEET_HOLDER=release-1 sim_fleet update && sim_final a N1 && ! grep -q "hold of" "$EVENTS" &&
+     [ "$(cat "$SIM/lock-m4-2")" = release-1 ] && [ "$(cat "$SIM/lock-m6-2")" = release-1 ]'
+sim_locks release-1
+check "a release's holds named in FLEET_LET_GO end once each serves" eval \
+    'FLEET_HOLDER=release-1 FLEET_LET_GO=release-1 sim_fleet update && sim_final a N1 &&
+     [ "$(line "^m4-2: hold of release-1 ends")" -lt "$(line "^m6-2: serving again")" ] && [ ! -s "$SIM/lock-m4-2" ] && [ ! -s "$SIM/lock-m6-2" ]'
 rm -f "$SIM/home/Developer/brain/bin/"m[46]-2-lock
 
 # Prod never restarts.
