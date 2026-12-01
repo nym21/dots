@@ -375,6 +375,24 @@ its start and one when it recovers; a server failing by one line in brain's
 nothing is kept while no server answers, as when this Mac is offline.
 `ship status` says when none ran for over 3 days.
 
+### Automatic macOS updates
+
+`server/updates-off.sh` writes these keys to false on a server, as they read as on
+when unset: `AutomaticallyInstallMacOSUpdates`, `AutomaticDownload`,
+`CriticalUpdateInstall` and the App Store's `AutoUpdate`. Servers install and
+restart nothing by themselves: a macOS update, which restarts, or a background
+download mid-benchmark would spoil a run, so Apple's updates come only through
+`ship update` and `fleet update`.
+
+`SplatEnabled` (Background Security Improvements, each of which restarts the
+Mac) is left as it is pending Apple's documentation, and `ConfigDataInstall`
+(XProtect and other config data) is on until we have our own path that installs
+it; there is none yet. The script still lists both, so a run of it as committed
+turns them off; the 2026-12-01 runs on m6-2, m4-1 and m6-1 skipped them (m6-2
+and m4-1 already had `ConfigDataInstall` and `SplatEnabled` at 0, m6-1 has
+`SplatEnabled` on and `ConfigDataInstall` unset). m4-2 is pending, held by
+another job.
+
 ### Status and alerts
 
 `fleet status` prints a line per server with its role, and flags a server
