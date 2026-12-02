@@ -145,6 +145,7 @@ check "the recorder moved to m4-2, named before m4-1 left; m6-2 copies it, those
     'records_own m4-2 && [ "$(cat "$SIM/m/m6-2/audit-from")" = http://m4-2:3110 ] &&
      records_own m4-1 && records_own m6-1 &&
      [ "$(grep -n "^m6-2: follow http://m4-2:3110" "$EVENTS" | cut -d : -f 1)" -lt "$(grep -n "^m4-1: set m4-1 |" "$EVENTS" | cut -d : -f 1)" ]'
+check "fleet floor prints fleet.conf's floor" eval 'sim_fleet floor && [ "$(cat "$SIM/out")" = 2 ]'
 check "fleet role names the new roles" eval \
     'sim_fleet role && [ "$(sort "$SIM/out" | xargs)" = "m4-1 next m4-2 prod m6-1 next m6-2 prod" ]'
 echo P0 > "$SIM/pin.prod"
@@ -422,8 +423,6 @@ check "a join whose audits still differ after the seed: refused (1), out of prod
     'FLEET_HOLDER=seat status_is 1 sim_fleet join m4-2 && ! grep -qx prod "$SIM/m/m4-2/applied" && grep -q "audits still differ" "$SIM/out" &&
      records_own m4-2'
 rm "$SIM/m/m4-2/no-take"
-# (Its failed seed noted: seeded no more at P0 until that note goes, as the owner would after a fix.)
-rm "$SIM/home/Library/Application Support/dots/seed-failed/m4-2"
 check "a from-zero server (no store) seeded, then joins" eval \
     'FLEET_HOLDER=seat sim_fleet join m4-2 && sim_final "m4-1 m6-1 m4-2 m6-2" P0 && [ "$(cat "$SIM/m/m4-2/audit")" = "B1 store-m4-1" ]'
 check "a join of a server held by another: refused (1), said" eval \
@@ -588,7 +587,7 @@ check "a server holding a block the recorder lacks: seeded, it holds exactly the
     'sim_fleet join m4-2 && [ "$(cat "$SIM/merged")" = m4-2 ] && [ "$(cat "$SIM/m/m4-2/audit")" = "B1 store-m4-1" ] &&
      sim_final "m4-1 m6-1 m4-2 m6-2" P0'
 
-# A seed that fails is tried once per server and commit, then said loudly, and health names it.
+# A seed that fails is retried by the next join, with no step in between; one interrupted (Ctrl+C, a reboot) is too.
 sim_four P0
 sim_fleet leave m4-2 > /dev/null
 : > "$SIM/m/m4-2/audit"
@@ -597,10 +596,18 @@ touch "$SIM/m/m4-2/no-take"
 sim_fleet join m4-2
 check "a failed seed: refused (out of prod), said loudly" eval \
     '[ "$(cat "$SIM/merged")" = m4-2 ] && grep -q "!! m4-2.s audits still differ" "$SIM/out" && ! grep -qx prod "$SIM/m/m4-2/applied"'
-check "the next join at that commit seeds it no more: no restart, said loudly" eval \
-    'status_is 1 sim_fleet join m4-2 && [ "$(cat "$SIM/merged")" = m4-2 ] && grep -q "!! m4-2.s seed from the recorder failed at P0 before" "$SIM/out"'
-sim_fleet health > /dev/null
-check "health's alarm for it names the failed seed" grep -q "Its audit seed at P0 failed" "$dots_state/failing/out.m4-2"
+rm "$SIM/m/m4-2/no-take"
+check "the next join seeds it again, with nothing removed or noted between: in prod" eval \
+    'sim_fleet join m4-2 && [ "$(cat "$SIM/merged" | xargs)" = "m4-2 m4-2" ] && sim_final "m4-1 m6-1 m4-2 m6-2" P0 && sim_floors'
+sim_fleet leave m6-2 > /dev/null
+: > "$SIM/m/m6-2/audit"
+touch "$SIM/m/m6-2/die-once"
+: > "$SIM/merged"
+sim_fleet join m6-2 || :
+check "a seed killed as its restart starts leaves m6-2 out of prod, nothing seeded" eval \
+    '[ ! -s "$SIM/merged" ] && ! grep -qx prod "$SIM/m/m6-2/applied"'
+check "the next join seeds it, with nothing removed or noted between: in prod" eval \
+    'sim_fleet join m6-2 && [ "$(cat "$SIM/merged")" = m6-2 ] && sim_final "m4-1 m6-1 m4-2 m6-2" P0 && sim_floors'
 
 # A server out of prod on another commit, free (a release killed before it put it back): health's alarm too.
 sim_four P0

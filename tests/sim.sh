@@ -143,6 +143,8 @@ case "$cmd" in
             # into the store, a copy's block winning, and deletes none (with
             # no-take it drops the import unmerged).
             *"ship stop bitviewd && if "*"audits.sh place; then "*)
+                # (die-once: the run is killed as the seed's restart starts, as a Ctrl+C or a reboot would.)
+                if [ -e "$M/die-once" ]; then rm "$M/die-once"; kill -9 -- -"$(cat "$SIM/pgid")"; exit 255; fi
                 echo "$host" >> "$SIM/merged"
                 ext="$M/ext" store="$M/ext/bitview/mempool/audits"
                 rm -rf "$ext"
