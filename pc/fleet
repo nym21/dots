@@ -19,6 +19,8 @@ set -euo pipefail
 #   fleet leave SERVER         take SERVER out of prod's tunnels, only while the
 #                              floor stays at prod's commit without it; exit 75
 #                              when it would not, so a hold on it waits in line
+#   fleet leave --check SERVER whether SERVER is out of prod's tunnels, changing
+#                              nothing: 0 out, 1 holding one (said), else unknown
 #   fleet join [SERVER...]     put back in prod every server that may serve it
 #                              (at prod's commit, free), with the recorder's
 #                              audits, taking none out; SERVER... must end in
@@ -121,7 +123,7 @@ cf() {
 }
 
 usage() {
-    echo "Usage: fleet init | status | update | restart | reboot | shutdown [--force] [SERVER...] | leave SERVER | join [SERVER...] | purge [SERVER...] | role [SERVER] | tunnels [--force] | rotate TUNNEL... | log [SINCE] | health" >&2
+    echo "Usage: fleet init | status | update | restart | reboot | shutdown [--force] [SERVER...] | leave [--check] SERVER | join [SERVER...] | purge [SERVER...] | role [SERVER] | tunnels [--force] | rotate TUNNEL... | log [SINCE] | health" >&2
     exit 1
 }
 
@@ -457,11 +459,12 @@ in_state() {
 }
 
 # How many servers must keep TUNNEL ready at every step: one of prod's,
-# fleet.conf's floor, at prod's commit (current); a server's own, one; any
-# other none.
+# fleet.conf's floor, at prod's commit (current), or FLEET_FLOOR when the
+# caller lowers it (a rollback with a server dead: brain's release.sh says
+# when it needs it); a server's own, one; any other none.
 floor() {
-    awk -v tunnel="$1" '
-        $1 == "floor" { least = $2 }
+    awk -v tunnel="$1" -v lowered="${FLEET_FLOOR:-}" '
+        $1 == "floor" { least = lowered != "" ? lowered : $2 }
         $1 == "servers" { for (i = 2; i <= NF; i++) if ($i == tunnel) own = 1 }
         $1 == "role" && $2 == "prod" { for (i = 3; i <= NF; i++) if ($i == tunnel) prod = 1 }
         END { print (prod ? least : own ? 1 : 0) }' "$CONF"
@@ -646,13 +649,16 @@ name_recorder() {
 # Whether SERVER holds the recorder REC's audits of every block since it
 # stopped copying them (the height audits.sh follow noted, "own" in its
 # probe), at least the last 3 (audits.sh tail), byte for byte. It first copies
-# REC from now on (audit-from); when they differ it takes REC's store (clone,
-# check, and a restart on it, as a job there) and is compared again at the
-# same height. Each compare is asked again for up to a minute while it copies
-# a block. A server whose bitviewd has no merge goes on without, said loudly.
-# Status 1, said, when they still differ: it stays out of prod.
+# REC from now on (audit-from); when they differ it is seeded: its store
+# replaced by REC's (clone, check, and a restart on it alone, as a job there:
+# audits.sh place) and compared again at the same height. Each compare is
+# asked again for up to a minute while it copies a block. A server whose
+# bitviewd has no merge goes on without, said loudly. Status 1, said, when
+# they still differ: it stays out of prod. A seed is tried once per server and
+# commit ($SEEDS), as one that failed would only fail again each hour.
+SEEDS="$STATE_DIR/seed-failed"
 sync_server() {
-    local server="$1" rec="$2" tail height since range status
+    local server="$1" rec="$2" tail height since range status pin
     tail="$(audits "$rec" tail)" || { echo "$rec, the recorder, did not give its last audits; $server stays out of prod." >&2; return 1; }
     height="$(head -n 1 <<< "$tail")"
     range="$height"
@@ -679,6 +685,11 @@ sync_server() {
             exit 1
             ;;
     esac
+    pin="$(cat "$work/pin.prod")"
+    if [ "$(cat "$SEEDS/$server" 2>/dev/null)" = "$pin" ]; then
+        echo "!! $server's seed from the recorder failed at ${pin:0:9} before, so it is not seeded again at that commit; it stays out of prod.$(seed_failed "$server")" >&2
+        return 1
+    fi
     echo "== Audits: $server takes $rec's store"
     if [ ! -d "$work/audits/1-$rec" ]; then
         guard_path "$work" "$work/audits"
@@ -687,10 +698,22 @@ sync_server() {
         fetch_audits "$rec" "$work/audits/1-$rec"
     fi
     stage_audits "$server"
+    # (Noted before the restart, the part that would repeat: a seed stopped midway counts as failed.)
+    { mkdir -p "$SEEDS" && echo "$pin" > "$SEEDS/$server"; } ||
+        { echo "Could not note $server's seed in $SEEDS; stopping here." >&2; exit 1; }
     restart_audits "$server"
-    ! holds_audits "$server" "$range" "$tail" || return 0
-    echo "$server's audits still differ from $rec's after taking its store; it stays out of prod." >&2
+    if holds_audits "$server" "$range" "$tail"; then
+        rm -f "$SEEDS/$server"
+        return 0
+    fi
+    echo "!! $server's audits still differ from $rec's after taking its store; it stays out of prod.$(seed_failed "$server")" >&2
     return 1
+}
+# What fleet health's alarm and the run say of SERVER's failed seed, if it has one.
+seed_failed() {
+    local commit
+    commit="$(cat "$SEEDS/$1" 2>/dev/null)" || return 0
+    echo " Its audit seed at ${commit:0:9} failed, and fleet seeds it no more at that commit: rm '$SEEDS/$1' to try again."
 }
 # Whether SERVER's audits.sh tail RANGE answers TAIL, asked for up to a minute.
 holds_audits() {
@@ -1399,23 +1422,31 @@ record_prod() {
 # Loudly, a line of "!!" each and status 1, what SERVER's ship status LINE
 # says of its keep (brain's release/install-mini.sh keeps the commit before,
 # with an APFS clone of the data dir: ", keeps COMMIT AGE N GiB unshared"):
-# its unshared size over $keep_limit GiB, or unknown; a second copy of the
-# data beside it; or, at prod's commit, a keep other than prod's previous
-# ($PROD), as after a bench's return installed prod over a candidate. A keep
-# never expires: prod once went back 1.6 days after a release.
-keep_limit=100
+# its unshared size over a quarter of the volume's free space (the line's
+# "F free", df's), or either unknown; a second copy of the data beside it; or,
+# at prod's commit, a keep other than prod's previous ($PROD), as after a
+# bench's return installed prod over a candidate. A keep never expires: prod
+# once went back 1.6 days after a release, and it grows about 1.8 GiB an hour
+# (numbers.md), so a limit in GiB alone would call each normal keep loud
+# within days.
 keep_loud() {
-    local server="$1" line="$2" runs kept size copies prod='' previous='' bad=0
+    local server="$1" line="$2" runs kept size free copies prod='' previous='' bad=0
     runs="$(sed -nE 's/^[^#]*#([^ ,]+),.*/\1/p' <<< "$line")"
     read -r kept size <<< "$(sed -nE 's/.*, keeps ([^ ]+) [^ ]+ ([^ ]+) GiB unshared.*/\1 \2/p' <<< "$line")"
+    # (df -h's size in GiB: 1.2Ti, 850Gi, 512Mi.)
+    free="$(sed -nE 's/.*, ([0-9.]+[BKMGTP])i? free,.*/\1/p' <<< "$line" |
+        awk '{ n = $0 + 0; u = index("BKMGTP", substr($0, length($0))); printf "%.1f", n * 1024 ^ (u - 4) }')"
     copies="$(sed -nE 's/.*, second copy (.*)$/\1/p' <<< "$line")"
     read -r prod previous < "$PROD" 2>/dev/null || true
     [ -z "$copies" ] || { echo "!! $server holds a second copy of its data beside its keep: $copies"; bad=1; }
     if [ "$size" = '?' ]; then
         echo "!! $server's keep has an unknown unshared size (dots server/private-size.c did not run there)"
         bad=1
-    elif [ -n "$size" ] && awk -v n="$size" -v limit="$keep_limit" 'BEGIN { exit !(n > limit) }'; then
-        echo "!! $server's keep holds $size GiB of its own, over $keep_limit"
+    elif [ -n "$size" ] && [ -z "$free" ]; then
+        echo "!! $server's volume names no free space, so its keep of $size GiB can't be judged"
+        bad=1
+    elif [ -n "$size" ] && awk -v n="$size" -v free="$free" 'BEGIN { exit !(n > free / 4) }'; then
+        echo "!! $server's keep holds $size GiB of its own, over a quarter of the $free GiB free on its volume"
         bad=1
     fi
     if [ -n "$kept" ] && [ -n "$previous" ] && [ "$runs" = "${prod:0:8}" ] && [ "$kept" != "${previous:0:8}" ]; then
@@ -1599,12 +1630,16 @@ retunnel() {
 # when another fleet run holds the lock, so a take waiting on it tries again.
 # A server already out says so first, without the lock, whatever runs. A
 # recorder names its successor first. brain's SERVER-lock runs this before a
-# take.
+# take, and CHECK (--check) alone at its gate, just before a grant: whether
+# SERVER's token file names a tunnel but its own, read there and nothing
+# changed (1, said, when it does; 2 when it does not answer).
 leave_prod() {
-    local server="$1" shared tunnel
+    local server="$1" check="${2:-}" shared tunnel
     shared="$(on "$server" "$TUNNELS_SH state" | sed -n 's/^tokens //p')" ||
-        { echo "$server did not answer, so what it holds is unknown." >&2; exit 1; }
-    [ -n "$(minus "$shared" "$server")" ] || { echo "$server is out of prod."; return 0; }
+        { echo "$server did not answer, so what it holds is unknown." >&2; exit 2; }
+    shared="$(minus "$shared" "$server" | xargs)"
+    [ -n "$shared" ] || { echo "$server is out of prod."; return 0; }
+    [ -z "$check" ] || { echo "$server holds $shared, so it serves prod." >&2; exit 1; }
     lock 75
     cf_logged_in
     work="$(mktemp -d)"
@@ -2065,13 +2100,13 @@ todo_line() {
 # Look at every server, logging what each does and how many serve each role's
 # tunnel against its floor, keep what fails, and report. Fails, keeping
 # nothing, when no server answers, as when this Mac is offline. Also failing:
-# a server serving prod's last recorded commit ($PROD), free and waited for by
-# no one, yet out of prod (a join that could not put it back), and a keep
-# fleet status calls loud (keep_loud).
+# a server serving, free and waited for by no one, yet out of prod, whatever
+# it runs (a join that could not put it back, or a release or bench killed
+# before its own put it back on prod's commit), and a keep fleet status calls
+# loud (keep_loud).
 health() {
-    local server state states='' answered='' role tunnel ready need dir prod=''
+    local server state states='' answered='' role tunnel ready need dir
     dir="$(mktemp -d)"
-    read -r prod _ < "$PROD" 2>/dev/null || true
     for server in $(servers); do
         state="$(look "$server")"
         states="$states${states:+, }$server $state"
@@ -2088,9 +2123,8 @@ health() {
         else
             fine "keep.$server"
         fi
-        if [ "$state" = serving ] && [ -n "$prod" ] && grep -q "^[^#]*#${prod:0:8}," "$dir/$server.line" 2>/dev/null &&
-            ! held "$server" && ! grep -qxE "($(role_tunnels prod | tr ' ' '|')) ready" "$dir/$server"; then
-            failing "out.$server" "$server serves prod's ${prod:0:9}, free, yet out of prod (fleet join puts it back; its log says why not)"
+        if [ "$state" = serving ] && ! held "$server" && ! grep -qxE "($(role_tunnels prod | tr ' ' '|')) ready" "$dir/$server"; then
+            failing "out.$server" "$server serves $(sed -nE 's/^[^#]*#([^ ,]+),.*/\1/p' "$dir/$server.line" 2>/dev/null), free, yet out of prod (fleet join puts it back on prod's commit, else release.sh PROD does; its log says why not)$(seed_failed "$server")"
         else
             fine "out.$server"
         fi
@@ -2153,6 +2187,7 @@ esac
 case "$command" in
     log | rotate) ;;
     *) for server; do
+        [ "$command:$server" != leave:--check ] || continue
         servers | grep -qx "$server" || { echo "$server is not in $CONF." >&2; exit 1; }
     done ;;
 esac
@@ -2196,8 +2231,11 @@ case "$command" in
         update "$@"
         ;;
     leave)
-        [ "$#" -eq 1 ] || usage
-        leave_prod "$1"
+        case "$#:${1:-}" in
+            1:*) leave_prod "$1" ;;
+            2:--check) leave_prod "$2" check ;;
+            *) usage ;;
+        esac
         ;;
     join) join_prod "$@" ;;
     *) usage ;;

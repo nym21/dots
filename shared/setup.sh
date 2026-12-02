@@ -160,7 +160,7 @@ missing_steps() {
     jq -e .authenticated <<< "$(cf auth whoami 2>/dev/null)" >/dev/null 2>&1 ||
         missing="$missing, Cloudflare's login"
     hosts="$(rex hosts list --json 2>/dev/null | jq -r '.hosts[]?.host.label' 2>/dev/null || true)"
-    for server in $(awk '!/^#/ && NF { print $1 }' "$SHARED_DIR/../pc/fleet.conf"); do
+    for server in $(awk '$1 == "servers" { for (i = 2; i <= NF; i++) print $i }' "$SHARED_DIR/../pc/fleet.conf"); do
         awk -v name="$server" '$1 == name { found = 1 } END { exit !found }' "$SHARED_DIR/../pc/.tunnels" 2>/dev/null ||
             tunnel=1
         security find-generic-password -s "dots fleet $server" >/dev/null 2>&1 || password=1

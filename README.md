@@ -181,9 +181,12 @@ Every server serves prod while it serves, at the tip, the commit `prod`
 names, with no job of fleet's running there and no hold on it or waiting for
 it (see [Holds](#holds)); the others serve only their own tunnels. A server
 leaves prod only for timed work (`fleet leave`, which a take of its lock runs
-first) or a release's install, and comes back with `fleet join`, which
-`fleet health` also runs hourly: it only puts servers back, never takes one
-out or flips. No server builds Bitview, as a build beside a serving Bitview
+first) or a release's install, and comes back with `fleet join`, which the
+lock's release starts at once and `fleet health` also runs hourly: it only
+puts servers back, never takes one out or flips. The lock's gate asks
+`fleet leave --check`, which only reads whether the server still holds a
+shared tunnel. `FLEET_FLOOR` lowers prod's floor for one run (a rollback with a
+server dead, which brain's release.sh names). No server builds Bitview, as a build beside a serving Bitview
 stalls it for a minute (memory, not CPU, so `nice` does not help): a release
 builds it on the workstation, once for each CPU, its code byte for byte a
 mini's own build, and installs it on two servers out of prod, an M4 and an
@@ -198,7 +201,12 @@ prints each server's role now.
 One server in prod records block audits, the recorder, until it leaves; the
 others copy its record of each block (`~/.config/dots/audit-from`), and a
 server joins prod only once it holds the recorder's audits of every block
-since it stopped copying them, taking the recorder's store when not.
+since it stopped copying them. When not, it is seeded: its own store removed
+and the recorder's copy put alone in its import folder, which bitviewd rebuilds
+the store from at its start, so it then holds exactly the recorder's audits (a
+merge into its own would keep its record of a block the recorder lacks). A
+seed is tried once per server and commit: one that fails is said loudly and
+not repeated at that commit.
 
 Since tunnel tokens go out by name, `fleet update` first
 checks that every server is on the tailnet under its `fleet.conf` name and
@@ -381,8 +389,10 @@ hourly, first runs `fleet join` (a server back from timed work, or a
 recorder gone and replaced), then logs to `~/Library/Logs/fleet-health.log`
 one line: what each server does (serving, catching up, held by whom,
 updating, crashed, not serving or unreachable) and how many serve prod's
-tunnel against its floor. It also fails a server free at prod's commit yet
-out of prod, and a keep `fleet status` calls loud.
+tunnel against its floor. It also fails a server serving and free yet out of
+prod, whatever it runs (one a release or bench left on another commit, killed
+before its own put it back, included), naming a failed audit seed, and a keep
+`fleet status` calls loud.
 A failure that lasts 3 hours reaches the owner: prod's tunnel below its floor,
 as when one of its servers fails, by one text (brain's `ping --now`) at
 its start and one when it recovers; a server failing by one line in brain's
@@ -416,7 +426,9 @@ server's keep (brain's `release/install-mini.sh`: the commit before, its binary
 and an APFS clone of its data): its commit, age, and unshared size, what
 deleting it would free, read from the volume (`server/private-size.c`, APFS's
 private size of each file, built there on first use). `fleet status` and
-`fleet health` call loud a keep over 100 GiB of its own or of unknown size, a
+`fleet health` call loud a keep over a quarter of the volume's free space (it
+grows about 1.8 GiB an hour, so a fixed size would call normal keeps loud) or
+of unknown size, a
 second copy of the data beside it, and a server at prod's commit keeping
 another than prod's previous, which fleet records at each flip
 (`~/Library/Application Support/dots/prod`). A keep never expires: prod once

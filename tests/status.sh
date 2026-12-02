@@ -59,4 +59,14 @@ check "the line ends with the keep's commit, age and unshared size, and a second
     eval '[ "${kept##*, dots abc1234}" = ", keeps bbbbbbbb 0h 1.0 GiB unshared, second copy plugins.aside" ]'
 check "release.sh still reads it: ready, macOS and Core" eval \
     '[ -z "$(awk "/restart pending/ { print \$1 }" <<< "$kept")" ] && [ "$(sed -nE "s/^([^ ]+) .*, macOS ([^ ,(]+).*, Core ([^ ,]+),.*/\1 macOS \2, Core \3/p" <<< "$kept")" = "m4-2 macOS 27.2, Core v32.1.0" ]'
+# A build of private-size cut short (cc writing its output, then failing) leaves nothing in its place, so the next
+# status builds it again and reads the size.
+rm -f "$TMP/.cache/dots/private-size"
+touch -t 202601010000 "$TMP/private-size.c"
+cc() { local out=''; while [ $# -gt 0 ]; do [ "$1" != -o ] || out=$2; shift; done; echo partial > "$out"; return 1; }
+status_line "$a" "$a" > /dev/null
+cc() { local out=''; while [ $# -gt 0 ]; do [ "$1" != -o ] || out=$2; shift; done; printf '#!/bin/sh\necho 1073741824\n' > "$out"; chmod +x "$out"; }
+kept="m4-2   next $(status_line "$a" "$a")"
+check "a private-size build cut short leaves nothing in place: the next status builds it and reads the size" \
+    eval '[ "${kept##*, dots abc1234}" = ", keeps bbbbbbbb 0h 1.0 GiB unshared, second copy plugins.aside" ]'
 finish

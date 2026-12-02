@@ -1,21 +1,23 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# The file work of fleet's audit sync (sync_audits in pc/fleet), on this mini.
+# The file work of fleet's audit seed (sync_server in pc/fleet), on this mini.
 # Bitview's block audits are observations of its own mempool and can't be
-# rebuilt from the chain, so before a group takes prod its servers take the
-# history of the servers leaving it: copies of their stores, checked here with
-# the installed bitviewd, then merged by bitviewd itself when it opens its
-# store (it merges <store>/import/*, in name order, and removes import/).
-# fleet streams this file, after path-guard.sh and external.sh, for every step
-# but place, which runs in a job on the entering server from its own dots: the
-# servers leaving prod keep the dots they had.
+# rebuilt from the chain, so a server joining prod whose audits differ from
+# the recorder's takes the recorder's store in place of its own: a copy,
+# checked here with the installed bitviewd, put alone in an emptied store's
+# import/, from which bitviewd rebuilds the store when it opens it (it merges
+# <store>/import/*, in name order, and removes import/). Its own store goes
+# first, as a merge keeps every block the copy lacks: so the seeded server
+# holds exactly the recorder's audits. fleet streams this file, after
+# path-guard.sh and external.sh, for every step but place, which runs in a job
+# on the joining server from its own dots.
 #
 #   audits.sh supported    whether the installed bitviewd merges audit copies: 0 yes, 4 no
 #   audits.sh clone        an APFS clone of this mini's store into OUT, for fleet to fetch
 #   audits.sh clear        remove OUT and fleet's numbered copies in STAGE
 #   audits.sh check NAME   bitviewd --checkaudits STAGE/NAME (a copy fleet put there)
-#   audits.sh place        every copy in STAGE goes into the store's import/, once bitviewd is stopped
+#   audits.sh place        the store removed, then every copy in STAGE in its import/, once bitviewd is stopped
 #   audits.sh merged       whether the store has no import/ left: bitviewd merged it
 #   audits.sh tail [HEIGHT [SINCE]]  the height, then the audit summaries of
 #                          blocks HEIGHT (default: the tip) down to SINCE (at
@@ -84,13 +86,12 @@ case "$#:${1:-}" in
             echo "bitviewd runs: its store can't take an import now" >&2
             exit 1
         fi
-        [ -d "$STAGE" ] || { echo "nothing staged at $STAGE" >&2; exit 1; }
+        [ -n "$(ls -A "$STAGE" 2>/dev/null)" ] || { echo "nothing staged at $STAGE" >&2; exit 1; }
+        guard_path "$ROOT" "$STORE"
+        rm -rf "$STORE"
         mkdir -p "$STORE/import"
-        # Each copy replaces one of its name left by a run cut short before its restart.
         for copy in "$STAGE"/*; do
-            [ -e "$copy" ] || continue
-            guard_path "$ROOT" "$copy" "$STORE/import/${copy##*/}"
-            rm -rf "$STORE/import/${copy##*/}"
+            guard_path "$ROOT" "$copy"
             mv "$copy" "$STORE/import/"
         done
         guard_path "$ROOT" "$STAGE"

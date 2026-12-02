@@ -102,7 +102,8 @@ kept() {
     local previous="$HOME/.config/dots/previous" tool="$HOME/.cache/dots/private-size" age bytes copy copies=""
     if [ -s "$previous" ]; then
         [ "$tool" -nt "$SERVER_DIR/private-size.c" ] ||
-            { mkdir -p "${tool%/*}" && cc -O2 -o "$tool" "$SERVER_DIR/private-size.c"; } >/dev/null 2>&1 || true
+            { mkdir -p "${tool%/*}" && cc -O2 -o "$tool.$$" "$SERVER_DIR/private-size.c" && mv -f "$tool.$$" "$tool"; } >/dev/null 2>&1 ||
+                rm -f "$tool.$$"
         bytes="$("$tool" /Volumes/External/bitview/plugins.previous 2>/dev/null)" || bytes=''
         age=$(($(date +%s) - $(stat -f %m "$previous")))
         printf ', keeps %s %s %s unshared' "$(cut -c 1-8 "$previous")" \
