@@ -3,12 +3,16 @@
 # behind the invariants release builds leave out (hash identity among them).
 # Each commit it runs gets a verdict in a record a release reads
 # (~/Library/Application Support/bitviewd/checked.tsv, one tab-separated line a
-# verdict: UTC time, full commit, pass|fail|held, what was measured or why):
-#   pass  its debug server published a block it computed itself, caught up to
-#         bitcoind's tip, with no panic since it started;
-#   fail  its build failed, or its server panicked;
+# verdict: UTC time, full commit, pass|fail|held, what was measured or why;
+# match the third field exactly):
+#   pass  its own server, running that build, indexed a block past the height it
+#         first answered with, up to bitcoind's tip and computed there, with no
+#         panic and no crash since it started;
+#   fail  its code does not compile, its server panicked, or it crashed again
+#         and again while bitcoind answered; a fail is final, whatever follows;
 #   held  its indexer format is older than the installed build's, whose newer
-#         data it would rebuild: it was not run.
+#         data it would rebuild: it was not run. Said again on each check, and
+#         never final: once the installed format is no newer, it runs.
 # A commit with no line is not checked yet.
 #
 # The build is bitview-bin's of that exact commit (--profile regtest: dev's
@@ -16,33 +20,44 @@
 # checkout's branch and edits don't matter. The server serves the site embedded
 # in it, the commit's; uncommitted pages are seen through a preview server.
 #
-#   bitview-dev             hourly (com.local.bitview-dev): finishes the running
-#                           commit's check, then checks next's tip if it has none
+#   bitview-dev             hourly (com.local.bitview-dev): finishes the check in
+#                           progress, then checks next's tip if it has no verdict
 #   bitview-dev now         checks next's tip now, ahead of a check in progress
 #   bitview-dev check SHA   checks that commit now, the same way, and waits for
-#                           its verdict: exit 0 pass, 1 fail or held, 2 replaced
-#                           by another check before a verdict
+#                           its verdict
+# Exit: 0 pass, 1 fail, 3 held, 2 replaced by another check before a verdict,
+# 4 no verdict: an error said last (the build failed for another reason than
+# its code, the server is not loaded, it made no progress for STALL).
 #
 # A new indexer format makes the server rebuild ~/.bitview from genesis, which in
 # debug is the check over the whole chain (a day or more before its pass).
 #
 # State                          Event                    Result
-# commit has a verdict           check or run             that verdict, nothing built
-# running commit has none        run                      waits for its verdict, then next's tip
+# commit has pass or fail        check or run             that verdict, nothing built
+# running commit has none        run                      waits for its verdict, then next's tip;
+#                                                         replaced or no verdict: stops there
 # running commit has none        now, check SHA           SHA replaces it; its watch ends (exit 2)
+# SHA installed and running      check SHA, no verdict    watched from now, no restart
 # next moved past SHA            check SHA                SHA itself is built and run
 # shared checkout dirty, other   any                      no effect: a build reads only the commit
 #   branch or mid-rebase
-# SHA's format older             any                      held, the old server runs on
+# SHA's format older             any                      held (exit 3), the old server runs on
 # another check installs         any                      waits for its lock
+# two watchers of one commit     verdict                  one line: the second finds it written
 # cargo queue busy               any                      waits in line (bitview-bin queues)
 # SHA built before               any                      bitview-bin's cached binary, no build
-# build fails                    any                      fail, the old server runs on
-# bitview-bin fails otherwise    any                      exit 1, said, no verdict
+# its code does not compile      build                    fail, the old server runs on
+# build fails otherwise          build                    exit 4, said, no verdict (network, disk)
 # killed mid-build or mid-copy   next run                 builds again (no verdict was written)
-# killed after the restart       next run                 the running commit's watch resumes
+# killed after the restart       next run                 the check's watch resumes
+# server answers first           watch                    its indexed height is the check's start
+# server runs another binary     watch                    exit 2, no verdict
 # server panics                  watch                    fail; launchd restarts it on the same build
-# server booted out              any                      built and installed, not started; no verdict
+# server crashes CRASHES times   watch, bitcoind answers  fail
+#                                watch, bitcoind doesn't  exit 4, no verdict
+# no progress for STALL          watch                    exit 4, no verdict (bitcoind down, a hang)
+# server stopped mid-restart     watch                    started again
+# server booted out              any                      installed, not started; exit 4
 set -eu
 
 PATH=/opt/homebrew/bin:$HOME/.cargo/bin:/usr/bin:/bin:/usr/sbin:/sbin
@@ -51,28 +66,49 @@ bin=$HOME/Developer/dots/pc/bitview-bin
 dir="$HOME/Library/Application Support/bitviewd"
 link=$dir/bitviewd
 record=$dir/checked.tsv
-# The check in progress: its commit, start (epoch) and bitviewd.log's size then.
+# The check in progress: its commit, start (epoch), bitviewd.log's size and
+# launchd's run count then, and the indexed height of the server's first answer.
 state=$dir/.checking
 errors=$HOME/Library/Logs/bitviewd.log
 logs=$HOME/.bitview/logs
 api=http://127.0.0.1:3110
 job=gui/$(id -u)/com.local.bitviewd
+CRASHES=3
+STALL=7200 # seconds with no new log line and no new height: blocks can be an hour apart
 
 say() { printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"; }
-fail() { say "$*" >&2; exit 1; }
+fail() { say "$*" >&2; exit 4; }
 full() { git -C "$mono" rev-parse --verify --quiet "$1^{commit}"; }
 short() { printf '%.7s' "$1"; }
 
-verdict_of() { [ -f "$record" ] && awk -F '\t' -v c="$1" '$2 == c { v = $3 } END { if (v) print v }' "$record"; }
+# Commit $1's verdict: fail if any line says so, else pass if one does. Held is
+# not kept: each check says it again.
+verdict_of() {
+    [ ! -f "$record" ] ||
+        awk -F '\t' -v c="$1" '$2 == c && $3 == "fail" { f = 1 } $2 == c && $3 == "pass" { p = 1 }
+            END { if (f) print "fail"; else if (p) print "pass" }' "$record"
+}
 
-verdict() {
+# Writes commit $1's verdict $2 unless a final one is there (two watchers).
+verdict() (
     mkdir -p "$dir"
+    exec 8>>"$record.lock"
+    lockf 8
+    [ "$2" = held ] || [ -z "$(verdict_of "$1")" ] || exit 0
     printf '%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$1" "$2" "$3" >>"$record"
     say "$2 $(short "$1"): $3"
-}
+)
 
 installed() {
     [ -x "$link" ] && readlink "$link" | sed -n 's/^bitviewd-\(.*\)-debug$/\1/p'
+}
+
+pid_of() { launchctl print "$job" 2>/dev/null | awk '$1 == "pid" { print $3; exit }'; }
+runs_of() { launchctl print "$job" 2>/dev/null | awk '$1 == "runs" { print $3; exit }'; }
+# The file name of the binary the server's process runs, or nothing.
+running() {
+    pid=$(pid_of)
+    [ -z "$pid" ] || lsof -a -p "$pid" -d txt -Fn 2>/dev/null | sed -n 's/^n//p' | head -n 1 | sed 's|.*/||'
 }
 
 format() {
@@ -91,14 +127,15 @@ older() {
 }
 
 # Builds commit $1 (or takes bitview-bin's cached build) and installs it.
+# Returns 1 with a fail written when its code does not compile.
 build() {
     sha=$1 name=bitviewd-$(short "$1")-debug
     started=$(date +%s)
     # (Children get no lock descriptor: one left running would hold the lock.)
     if ! built=$("$bin" "$sha" --profile regtest 2>"$dir/.build.log" 9>&-); then
         cat "$dir/.build.log" >&2
-        grep -q 'cargo build failed' "$dir/.build.log" || fail "bitview-bin could not build $sha"
-        verdict "$sha" fail "cargo build failed"
+        grep -q '^error: could not compile' "$dir/.build.log" || fail "bitview-bin could not build $sha, not for its code: no verdict"
+        verdict "$sha" fail "its code does not compile: $(grep -m 1 '^error' "$dir/.build.log")"
         return 1
     fi
     cp "${built}bitviewd" "$dir/.staged" || fail "cannot copy the build of $sha"
@@ -112,13 +149,19 @@ build() {
     say "installed $name, built in $(($(date +%s) - started)) s"
 }
 
-# Starts the installed build on a loaded server running another, recording the
-# check's start. SIGTERM lets the old one finish its writes, however long that
-# takes (the plist's ExitTimeOut).
+# The check of commit $1 begins now: its state, read by every watch. $2 is
+# launchd's run count before the server's start.
+begin() {
+    printf '%s %s %s %s\n' "$1" "$(date +%s)" "$(wc -c <"$errors" 2>/dev/null || echo 0)" "$2" >"$state.new" &&
+        mv -f "$state.new" "$state"
+}
+
+# Starts the installed build of commit $1 on the loaded server. SIGTERM lets the
+# old one finish its writes, however long that takes (the plist's ExitTimeOut).
 restart() {
     sha=$1
-    launchctl print "$job" >/dev/null 2>&1 || { say "the server is not loaded: $(short "$sha") installed, not started"; return 1; }
-    pid=$(launchctl print "$job" | awk '$1 == "pid" { print $3; exit }')
+    launchctl print "$job" >/dev/null 2>&1 || { rm -f "$state"; fail "the server is not loaded: $(short "$sha") installed, not started"; }
+    pid=$(pid_of)
     if [ -n "$pid" ]; then
         say "restarting the server onto $(readlink "$link")"
         launchctl kill SIGTERM "$job"
@@ -129,90 +172,116 @@ restart() {
             waited=$((waited + 2))
         done
     fi
-    printf '%s %s %s\n' "$sha" "$(date +%s)" "$(wc -c <"$errors" 2>/dev/null || echo 0)" >"$state.new" &&
-        mv -f "$state.new" "$state"
+    begin "$sha" "$(runs_of)"
     launchctl kickstart "$job" 9>&- || fail "cannot start $job"
 }
 
 # Builds, installs and starts commit $1 under one lock, unless it has a
-# verdict or can't be run; the lock ends with the subshell.
+# verdict, is held, or runs already; the lock ends with the subshell.
 start() (
     [ -z "$(verdict_of "$1")" ] || exit 0
     mkdir -p "$dir"
     exec 9>"$dir/.lock"
     lockf 9 || fail "cannot lock $dir"
     [ -z "$(verdict_of "$1")" ] || exit 0
-    older "$1" && exit 0
+    ! older "$1" || exit 3
     checking=
     [ ! -f "$state" ] || read -r checking _ <"$state"
     [ "$checking" != "$1" ] || exit 0
+    if [ "$(installed)" = "$(short "$1")" ] && [ "$(running)" = "bitviewd-$(short "$1")-debug" ]; then
+        say "$(short "$1") runs already: checked from now"
+        begin "$1" "$(($(runs_of) - 1))"
+        exit 0
+    fi
     say "building $(short "$1")"
     build "$1" || exit 0
-    restart "$1" || true
+    restart "$1"
 )
 
-# The local time of the first "Update published" line in Bitview's logs at or
-# after local time $1, or nothing.
-published_since() {
-    awk -v t="$1" '
-        FNR == 1 { day = FILENAME; sub(/.*\//, "", day); if (substr(day, 1, 10) < substr(t, 1, 10)) nextfile }
-        /Update published/ && ($1 " " $2) >= t { print $1 " " $2; exit }
-    ' "$logs"/*.txt
+field() { printf '%s' "$2" | sed -n "s/.*\"$1\":\([0-9]*\).*/\1/p"; }
+# When Bitview last logged work (indexing, computing, saving, publishing; not a
+# request, which this watch makes itself), as epoch seconds.
+progress() {
+    # (A file a day, named by its date: the last in order is the newest.)
+    newest=
+    for file in "$logs"/*.txt; do newest=$file; done
+    [ -f "$newest" ] || return 0
+    line=$(grep -E '^.{19} - (info|debug) +(Indexing block|Computing|Computed|Saved [A-Za-z ]*data|Update published)' "$newest" | tail -n 1)
+    [ -z "$line" ] || date -j -f '%Y-%m-%d %H:%M:%S' "$(printf '%.19s' "$line")" +%s
 }
 
 # Waits for the verdict of the check in progress, if it is commit $1 (any when
-# empty). Returns 2 when another check replaces it first.
+# empty). Returns 0 with its verdict written or when none is in progress, 2 when
+# another check or binary replaces it first.
 watch() {
-    [ -f "$state" ] || return 2
-    read -r sha since offset <"$state"
+    [ -f "$state" ] || return 0
+    read -r sha since offset runs0 h0 <"$state"
     [ -z "$1" ] || [ "$sha" = "$1" ] || return 2
     [ -z "$(verdict_of "$sha")" ] || return 0
-    from=$(date -r "$since" '+%Y-%m-%d %H:%M:%S')
-    say "watching $(short "$sha") since $from"
+    name=bitviewd-$(short "$sha")-debug
+    say "watching $(short "$sha") since $(date -r "$since" '+%Y-%m-%d %H:%M:%S')${h0:+, first at height $h0}"
+    last=$since seen=
     while :; do
         read -r now _ <"$state" && [ "$now" = "$sha" ] || { say "$(short "$sha") replaced before its verdict"; return 2; }
         [ -z "$(verdict_of "$sha")" ] || return 0
-        panic=$(tail -c +"$((offset + 1))" "$errors" 2>/dev/null | grep -m 1 'panicked' || true)
-        if [ -n "$panic" ]; then
-            verdict "$sha" fail "panic: $panic"
-            return 0
-        fi
-        sync=$(curl -fsS -m 5 "$api/api/server/sync" 2>/dev/null || true)
-        computed=$(printf '%s' "$sync" | sed -n 's/.*"computed_height":\([0-9]*\).*/\1/p')
-        tip=$(printf '%s' "$sync" | sed -n 's/.*"tip_height":\([0-9]*\).*/\1/p')
-        if [ -n "$computed" ] && [ "$computed" = "$tip" ]; then
-            first=$(published_since "$from")
-            if [ -n "$first" ]; then
-                at=$(date -j -f '%Y-%m-%d %H:%M:%S' "$first" +%s)
-                verdict "$sha" pass "first block published $((at - since)) s after the start, at the tip $computed after $(($(date +%s) - since)) s"
-                return 0
-            fi
-        fi
-        # A server stopped cleanly mid-restart (the run killed between its stop
-        # and its start) stays down: launchd restarts only a crash.
-        launchctl print "$job" >/dev/null 2>&1 || { say "the server is not loaded: no verdict for $(short "$sha")"; return 2; }
-        if [ -z "$(launchctl print "$job" | awk '$1 == "pid" { print $3; exit }')" ]; then
+        launchctl print "$job" >/dev/null 2>&1 || fail "the server is not loaded: no verdict for $(short "$sha")"
+        exe=$(running)
+        if [ -z "$exe" ]; then
+            # A server stopped cleanly mid-restart (the run killed between its
+            # stop and its start) stays down: launchd restarts only a crash.
             say "the server is stopped: starting it"
             launchctl kickstart "$job" || fail "cannot start $job"
+        elif [ "$exe" != "$name" ]; then
+            say "the server runs $exe, not $name: no verdict for $(short "$sha")"
+            return 2
+        else
+            panic=$(tail -c +"$((offset + 1))" "$errors" 2>/dev/null | grep -m 1 'panicked' || true)
+            [ -z "$panic" ] || { verdict "$sha" fail "panic: $panic"; return 0; }
+            crashes=$(($(runs_of) - runs0 - 1))
+            if [ "$crashes" -ge "$CRASHES" ]; then
+                bitcoin-cli getblockcount >/dev/null 2>&1 || fail "the server restarted $crashes times while bitcoind did not answer: no verdict for $(short "$sha")"
+                verdict "$sha" fail "crashed $crashes times since its start, no panic logged ($(launchctl print "$job" | awk '$1 == "last" && $2 == "exit" { print; exit }' | xargs))"
+                return 0
+            fi
+            sync=$(curl -fsS -m 5 "$api/api/server/sync" 2>/dev/null || true)
+            indexed=$(field indexed_height "$sync") computed=$(field computed_height "$sync") tip=$(field tip_height "$sync")
+            if [ -n "$indexed" ]; then
+                if [ -z "$h0" ]; then
+                    h0=$indexed
+                    printf '%s %s %s %s %s\n' "$sha" "$since" "$offset" "$runs0" "$h0" >"$state.new" && mv -f "$state.new" "$state"
+                    say "$(short "$sha") answers first at height $h0, $(($(date +%s) - since)) s after its start"
+                elif [ "$indexed" -gt "$h0" ] && [ "$indexed" = "$tip" ] && [ "$computed" = "$tip" ]; then
+                    verdict "$sha" pass "indexed and computed block $indexed itself (first answered at $h0, $(($(date +%s) - since)) s after its start)"
+                    return 0
+                fi
+                [ "$indexed" = "$seen" ] || { seen=$indexed; last=$(date +%s); }
+            fi
         fi
+        moved=$(progress)
+        [ -z "$moved" ] || [ "$moved" -le "$last" ] || last=$moved
+        [ $(($(date +%s) - last)) -lt "$STALL" ] || fail "no progress for $STALL s: no verdict for $(short "$sha")"
         sleep 10
     done
 }
 
 check() {
-    start "$1"
+    start "$1" || return
     case $(verdict_of "$1") in
         pass) return 0 ;;
-        fail | held) return 1 ;;
+        fail) return 1 ;;
     esac
     watch "$1" || return
-    [ "$(verdict_of "$1")" = pass ]
+    case $(verdict_of "$1") in
+        pass) return 0 ;;
+        fail) return 1 ;;
+    esac
+    return 4
 }
 
 next() { full refs/heads/next || fail "mono has no next branch"; }
 
 case "$#:${1:-}" in
-    0:) watch "" || true; check "$(next)" ;;
+    0:) watch ""; check "$(next)" ;;
     1:now) check "$(next)" ;;
     2:check) sha=$(full "$2") || fail "commit $2 is not in mono"; check "$sha" ;;
     *) fail "usage: bitview-dev [now | check SHA]" ;;

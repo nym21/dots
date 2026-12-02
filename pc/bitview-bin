@@ -93,7 +93,8 @@ prune() {
     entries=$(ls -1dt -- */) || return 1
     kept=0
     while IFS= read -r entry; do
-        case "$entry" in *-regtest/|*-release/) ;; *) continue ;; esac
+        # (*-dev: builds of the dev profile this no longer makes, aged out with the rest.)
+        case "$entry" in *-regtest/|*-release/|*-dev/) ;; *) continue ;; esac
         entry_sha=${entry%-*/}
         case "$entry_sha" in ''|*[!0-9a-f]*) continue ;; esac
         kept=$((kept + 1))
