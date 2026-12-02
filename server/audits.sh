@@ -17,6 +17,13 @@ set -euo pipefail
 #   audits.sh check NAME   bitviewd --checkaudits STAGE/NAME (a copy fleet put there)
 #   audits.sh place        every copy in STAGE goes into the store's import/, once bitviewd is stopped
 #   audits.sh merged       whether the store has no import/ left: bitviewd merged it
+#   audits.sh tail [HEIGHT]  the height, then the audit summaries of blocks HEIGHT
+#                          (default: the tip), HEIGHT-1 and HEIGHT-2 as Bitview
+#                          answers them, "none" for one it has not: what fleet
+#                          compares between a server and the recorder
+#   audits.sh follow [URL] ~/.config/dots/audit-from: URL, the recorder whose
+#                          audits bitviewd copies, by an atomic rename; none,
+#                          removed: this server records its own
 #
 # A copy put in STAGE by hand under a name after the numbers (as "repair")
 # stays until a place, and merges last, so it wins.
@@ -88,8 +95,30 @@ case "$#:${1:-}" in
     1:merged)
         [ ! -e "$STORE/import" ]
         ;;
+    1:tail | 2:tail)
+        site=http://localhost:3110
+        height="${2:-$(curl -fs "$site/api/blocks/tip/height")}"
+        case "$height" in '' | *[!0-9]*) echo "no height: $height" >&2; exit 1 ;; esac
+        echo "$height"
+        for at in "$height" $((height - 1)) $((height - 2)); do
+            hash="$(curl -fs "$site/api/block-height/$at")" && summary="$(curl -fs "$site/api/v1/block/$hash/audit-summary")" ||
+                summary=none
+            echo "$summary"
+        done
+        ;;
+    1:follow | 2:follow)
+        from="$HOME/.config/dots/audit-from"
+        if [ -z "${2:-}" ]; then
+            rm -f "$from"
+        else
+            case "$2" in http://*) ;; *) echo "not a base URL: $2" >&2; exit 1 ;; esac
+            mkdir -p "${from%/*}"
+            printf '%s\n' "$2" > "$from.new"
+            mv -f "$from.new" "$from"
+        fi
+        ;;
     *)
-        echo "Usage: $0 supported | clone | clear | check NAME | place | merged" >&2
+        echo "Usage: $0 supported | clone | clear | check NAME | place | merged | tail [HEIGHT] | follow [URL]" >&2
         exit 1
         ;;
 esac

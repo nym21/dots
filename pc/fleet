@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # fleet: the servers, from the workstation, which decides what each runs.
-# pc/fleet.conf lists them by their Tailscale names in groups, and prod's
+# pc/fleet.conf lists them by their Tailscale names, the floor, and prod's
 # tunnels. Cloudflare holds the tunnel tokens, and the git-ignored pc/.tunnels
 # keeps them at hand, fetched with cf when missing.
 # Each server also serves the tunnel named after it, if there is one, which
@@ -14,15 +14,21 @@ set -euo pipefail
 #                              Cloudflare's logins, each server's own tunnel, its
 #                              password, and the Rex app's forwards
 #   fleet status [SERVER...]   one line per server, its role, and what differs from fleet.conf
-#   fleet role [SERVER]        each server's role now, or SERVER's: prod or next
-#   fleet update [SERVER...]   bring the next group's systems up to date, Bitview
-#                              left as installed, and swap the groups when it
-#                              serves what prod's branch names
+#   fleet role [SERVER]        each server's role now, or SERVER's: prod, or next
+#                              (out of prod: held, installing, or on another commit)
+#   fleet leave SERVER         take SERVER out of prod's tunnels, only while the
+#                              floor stays at prod's commit without it; exit 75
+#                              when it would not, so a hold on it waits in line
+#   fleet join SERVER          put SERVER back in prod once it serves prod's
+#                              commit, with the recorder's audits
+#   fleet update [SERVER...]   bring the systems of the servers out of prod up to
+#                              date, Bitview left as installed, and give prod to
+#                              the servers that serve what prod's branch names
 #   fleet restart [SERVER...]  stop and start the servers' workloads cleanly
 #   fleet reboot [SERVER...]   restart the servers themselves, cleanly, in turn
 #   fleet shutdown [SERVER...] turn them off, cleanly, in turn
 #   fleet tunnels              give the servers their roles' tunnels, updating
-#                              nothing (a swap due, or after an outage)
+#                              nothing (a flip due, or after an outage)
 #   fleet rotate TUNNEL...     give the tunnels new tokens, as when one leaked,
 #                              and their servers each in turn
 #   fleet log [SINCE]          how many servers each tunnel had ready since SINCE,
@@ -35,24 +41,26 @@ set -euo pipefail
 # work on each server before they change it, and stop at one someone holds,
 # naming the holder; with --force they go on over it (hold).
 #
-# One group serves prod and never restarts. The others serve next, for
-# releases' installs and benches. No server builds Bitview: a release builds
-# it on the workstation for each CPU and installs it on the next group (brain's
-# fleet-build/release/install.sh), as a build beside a serving Bitview stalls
-# it (brain notes stalls-20261123). Prod is the group whose servers all serve
-# the commit prod's branch names (assign); promoting a commit next runs moves
-# prod's tunnels to that group in seconds (a swap), and pushing prod back to
-# what the other group still runs swaps back.
-# Prod's tunnels keep their floor of servers holding them ready, a whole
-# group: a server leaves one only while the others holding it ready, counted
-# just before, number at least that. The next group serves only each server's
-# own tunnel. An update readies the next group's
-# servers at once (Homebrew, Rust, Rex, macOS: everything but Bitview), then
-# restarts what that changed on them at once, each leaving its tunnels first, counting those
-# already gone, and letting its hold go once it serves; they take their
-# tunnels back once all serve (converge). A server that cannot get ready, or cannot leave, is left as
-# it is and the run fails; a rerun after any stop starts from what the
-# servers hold and run, with nothing to resume.
+# Membership is per server (assign): every server that serves the commit
+# prod's branch names, with no hold on it and no job of fleet's running there,
+# serves prod; the others (next) serve only their own tunnel, for timed work
+# and releases' installs. No server builds Bitview: a release builds it on the
+# workstation for each CPU and installs it two servers at a time (brain's
+# fleet-build/release.sh), as a build beside a serving Bitview stalls it
+# (brain notes stalls-20261123). Prod's tunnels keep their floor (fleet.conf)
+# of servers at prod's commit holding them ready at every step: a server
+# leaves only while the others, counted just before, number at least that,
+# and none gains while fewer than that would hold them at prod's commit after
+# it. So when prod's branch moves to a commit two servers serve, they take
+# prod and the others leave together (a flip, seconds); pushed back to what
+# the others still serve, it flips back. A server joining first holds the
+# recorder's block audits (sync_server). An update readies the servers out of
+# prod at once (Homebrew, Rust, Rex, macOS: everything but Bitview), then
+# restarts what that changed on them at once, each leaving its tunnels first,
+# counting those already gone, and letting its hold go once it serves; they
+# take their tunnels back once all serve (converge). A server that cannot get
+# ready, or cannot leave, is left as it is and the run fails; a rerun after
+# any stop starts from what the servers hold and run, with nothing to resume.
 
 PC_DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
 # guard_path, before the audit sync's deletions in this run's $work.
@@ -88,21 +96,18 @@ ready_timeout=$((12 * 3600))
 audits_timeout=1800
 # How long a server may go unanswered while it readies, which restarts
 # nothing, so one that stops answering is left out within the hour, rather
-# than holding every group's update for 12.
+# than holding every other server's update for 12.
 fetch_timeout=3600
 # Where a server's own tunnel reaches its site: SERVER.$DOMAIN.
 DOMAIN=bitview.space
 SITE=http://localhost:3110
 export CF_QUIET=1
 # Where fleet keeps its state, which a cache cleaner leaves alone: the lock,
-# the tunnel cache records, the last swap's time (from which a release waits
-# before it installs over the group that left prod), and fleet health's last
-# check and failing streaks.
+# the tunnel cache records, and fleet health's last check and failing streaks.
 STATE_DIR="$HOME/Library/Application Support/dots"
 PURGED="$STATE_DIR/purged"
-SWAPPED="$STATE_DIR/swapped"
 # Brain's locks for timed work on a server, LOCKS/SERVER-lock, which fleet
-# takes before it updates, restarts or swaps to a server that has one.
+# takes before it updates or restarts a server that has one.
 LOCKS="$HOME/Developer/brain/bin"
 
 # cf caches the account in .cloudflare where it runs, so it runs in fleet's
@@ -114,17 +119,13 @@ cf() {
 }
 
 usage() {
-    echo "Usage: fleet init | status | update | restart | reboot | shutdown [--force] [SERVER...] | purge [SERVER...] | role [SERVER] | tunnels [--force] | rotate TUNNEL... | log [SINCE] | health" >&2
+    echo "Usage: fleet init | status | update | restart | reboot | shutdown [--force] [SERVER...] | leave SERVER | join SERVER | purge [SERVER...] | role [SERVER] | tunnels [--force] | rotate TUNNEL... | log [SINCE] | health" >&2
     exit 1
 }
 
-# fleet.conf's groups, GROUP SERVER... a line each; its servers, one a line;
-# and ROLE's tunnels.
-groups() {
-    awk '$1 == "group" { $1 = ""; print substr($0, 2) }' "$CONF"
-}
+# fleet.conf's servers, one a line, in its order; and ROLE's tunnels.
 servers() {
-    awk '$1 == "group" { for (i = 3; i <= NF; i++) print $i }' "$CONF"
+    awk '$1 == "servers" { for (i = 2; i <= NF; i++) print $i }' "$CONF"
 }
 # The servers given, or all.
 given() {
@@ -299,14 +300,15 @@ follow_job() {
 # What each server runs and holds now, read from all at once into
 # $work/live.SERVER: the mode and build each of its workloads runs, as their
 # starts recorded them, then whether a job of fleet's runs there (a line
-# "job " while it does), then tunnels.sh state. Empty for one that does not
-# answer. Under the fleet lock, keep each tunnel's observations even if its
+# "job " while it does), the recorder it copies audits from ("from URL", or
+# "from " when it records its own), then tunnels.sh state. Empty for one that
+# does not answer. Under the fleet lock, keep each tunnel's observations even if its
 # connection has since dropped. It can reconnect with those builds without
 # fleet doing anything.
 probe() {
     local server file state tunnel status pids=()
     for server in $(servers); do
-        { on "$server" "cat ~/.config/dots/running/bitviewd 2>/dev/null; printf 'job '; $JOB status; echo; $TUNNELS_SH state" ||
+        { on "$server" "cat ~/.config/dots/running/bitviewd 2>/dev/null; printf 'job '; $JOB status; echo; printf 'from '; cat ~/.config/dots/audit-from 2>/dev/null; echo; $TUNNELS_SH state" ||
             : ; } >"$work/live.$server" 2>/dev/null &
         pids+=("$!")
     done
@@ -386,52 +388,31 @@ look() {
     esac
 }
 
-# Whether every server of GROUP serves prod's pin, at the tip, with no job of
-# fleet's and no hold on it, from the last probe: what prod asks of a group.
+# Whether SERVER serves prod's pin, at the tip, with no job of fleet's and no
+# hold on it, from the last probe: what prod asks of a server.
 qualifies() {
-    local server
-    for server in $(groups | awk -v group="$1" '$1 == group { $1 = ""; print }'); do
-        up "$server" && at_pin "$server" "$(cat "$work/pin.prod")" && ! busy "$server" && ! held "$server" || return 1
-    done
+    up "$1" && at_pin "$1" "$(cat "$work/pin.prod")" && ! busy "$1" && ! held "$1"
 }
 
-# Which group serves prod and which next this run, into $work/conf as
-# entries() reads it, from the last probe and prod's pin: nothing is kept
-# between runs, so an interrupted swap, a rollback (prod's branch moved back)
-# and a prod server gone are all read from the servers. The group holding
-# prod's tunnels ready on the most servers keeps prod while it qualifies, or
-# while no other does; otherwise the first other that does takes it, and
-# $swapping says so: converge then moves the tunnels. Every other group is next.
+# Each server's role this run, into $work/conf as entries() reads it, from the
+# last probe and prod's pin: prod for every server that qualifies when at
+# least prod's floor do, else for those holding prod's tunnel ready, which
+# keep it until enough serve the pin (a flip waits for two); next for the
+# others. Nothing is kept between runs, so an interrupted flip, a rollback
+# (prod's branch moved back) and a prod server gone are all read from the
+# servers; converge then moves the tunnels, keeping the floor.
 assign() {
-    local group servers server tunnel role count most=-1 holder='' prod=''
+    local server role tunnel members=''
     tunnel="$(role_tunnels prod | cut -d ' ' -f 1)"
-    while read -r group servers; do
-        count=0
-        for server in $servers; do
-            ! grep -qx "$tunnel ready" "$work/live.$server" || count=$((count + 1))
-        done
-        [ "$count" -le "$most" ] || { most="$count" holder="$group"; }
-    done < <(groups)
-    if qualifies "$holder"; then
-        prod="$holder"
-    else
-        prod="$(groups | while read -r group _; do
-            [ "$group" = "$holder" ] || ! qualifies "$group" || { echo "$group"; break; }
-        done)"
-    fi
-    swapping=''
-    if [ -z "$prod" ]; then
-        prod="$holder"
-    elif [ "$prod" != "$holder" ]; then
-        swapping=1
-    fi
-    while read -r group servers; do
+    for server in $(servers); do
+        ! qualifies "$server" || members="$members $server"
+    done
+    [ "$(wc -w <<< "$members")" -ge "$(floor "$tunnel")" ] || members="$(in_state "$tunnel" ready | xargs)"
+    for server in $(servers); do
         role=next
-        [ "$group" != "$prod" ] || role=prod
-        for server in $servers; do
-            echo "$server $role $(role_tunnels "$role")"
-        done
-    done < <(groups) > "$work/conf"
+        case " $members " in *" $server "*) role=prod ;; esac
+        echo "$server $role $(role_tunnels "$role")"
+    done > "$work/conf"
 }
 
 # Into $work: prod's pin, what the servers run and hold, then their roles.
@@ -461,13 +442,25 @@ in_state() {
     grep -lE "^$1 ($2)\$" "$work"/live.* | sed 's|.*/live\.||' || true
 }
 
-# How many servers must keep TUNNEL ready at every step: one of prod's, a
-# whole group, the smallest; a server's own, one; any other none.
+# How many servers must keep TUNNEL ready at every step: one of prod's,
+# fleet.conf's floor, at prod's commit (current); a server's own, one; any
+# other none.
 floor() {
     awk -v tunnel="$1" '
-        $1 == "group" { n = NF - 2; if (!least || n < least) least = n; for (i = 3; i <= NF; i++) if ($i == tunnel) own = 1 }
+        $1 == "floor" { least = $2 }
+        $1 == "servers" { for (i = 2; i <= NF; i++) if ($i == tunnel) own = 1 }
         $1 == "role" && $2 == "prod" { for (i = 3; i <= NF; i++) if ($i == tunnel) prod = 1 }
         END { print (prod ? least : own ? 1 : 0) }' "$CONF"
+}
+
+# The servers SERVER... that hold TUNNEL ready and may take it (current), from
+# the last probe: what counts toward its floor.
+counted() {
+    local tunnel="$1" server
+    shift
+    for server; do
+        ! in_state "$tunnel" ready | grep -qx "$server" || ! current "$server" "$tunnel" || echo "$server"
+    done
 }
 
 # Give SERVER the tunnels TUNNEL..., only those, and wait until it has taken
@@ -512,11 +505,13 @@ give_all() {
 }
 
 # Whether TUNNEL keeps its floor without SERVER...: the others holding it
-# ready, as the last probe found, number at least its floor. It says why not.
+# ready that may take it (counted), as the last probe found, number at least
+# its floor. It says why not.
 keeps_floor() {
     local tunnel="$1" others need
     shift
-    others="$(minus "$(in_state "$tunnel" ready)" "$*" | xargs)"
+    # shellcheck disable=SC2046
+    others="$(counted "$tunnel" $(minus "$(in_state "$tunnel" ready)" "$*") | xargs)"
     need="$(floor "$tunnel")"
     [ "$(wc -w <<< "$others")" -lt "$need" ] || return 0
     echo "$tunnel would be left with ${others:-no server}, below its floor of $need; leaving it on $*." >&2
@@ -553,7 +548,6 @@ down() {
 converge() {
     local tunnel
     unsettled=''
-    [ -z "$swapping" ] || sync_audits
     probe
     for tunnel in $({ serves | cut -d ' ' -f 2; sed -n 's/^tokens //p' "$work"/live.*; } | xargs -n 1 | sort -u); do
         converge_tunnel "$tunnel"
@@ -562,77 +556,113 @@ converge() {
 }
 
 # Bitview's block audits are each server's observations of its own mempool, so
-# they can't be rebuilt from the chain: a server whose data was wiped (a bench,
-# a reindex, a fresh mini) holds none. So before prod's tunnels move to another
-# group (a promotion or a swap back: every way to prod goes through converge),
-# its servers take the history of the servers leaving prod, in one order whose
-# last copy wins: the entering servers' stores, then the leaving ones', each
-# set with its M4 last (audit_order). The leaving M4 is the canonical recorder.
-# That keeps, for every block, the recording of the group that served prod
-# when it arrived: the leaving M4 took the whole history this way when its
-# group entered prod, then recorded every block since, so its store wins over
-# all, and the others fill only the blocks it lacks. Both entering servers
-# merge the same copies in the same order, so they hold the same history; a
-# block arriving between their restart and the tunnels moving keeps their own.
-# Every copy is checked by the entering server's own bitviewd before anything
-# stops. Each server then restarts in turn, out of its tunnels, and the
-# tunnels move only once both serve again with their copies merged: any
-# failure stops the run here, before converge moves prod, which stays on the
-# leaving group. A copy that can't be had stops it too, unless its server did
-# not answer or holds no store. A rerun after the tunnels began to move finds
-# the merge done. A build without the merge (a swap back to one from before
-# it) takes prod without the history, saying so loudly.
-synced=''
-sync_audits() {
-    local entering leaving server source status i=0
-    entering="$(entries | awk '$2 == "prod" { print $1 }' | xargs)"
-    [ "$synced" != "$entering" ] || return 0
-    synced="$entering"
-    for server in $entering; do
-        if in_state "$(role_tunnels prod | cut -d ' ' -f 1)" ready | grep -qx "$server"; then
-            echo "== Audits: $server already serves prod, so its group merged them in an earlier run."
-            return 0
-        fi
+# they can't be rebuilt from the chain, and two servers seeing one block
+# answer it two ways. So one server in prod records them, the recorder (the
+# first M4 in prod in fleet.conf's order, else an M6); every other server in
+# prod copies its record of each block, as its bitviewd reads
+# ~/.config/dots/audit-from, which fleet writes (name_recorder); a server out
+# of prod records its own. A server joins prod only once it holds the
+# recorder's audits of its last 3 blocks, byte for byte (sync_server).
+
+# The recorder among SERVER...: the first M4 in fleet.conf's order, else the
+# first of them.
+recorder_of() {
+    local server first=''
+    for server in $(servers); do
+        case " $* " in *" $server "*) ;; *) continue ;; esac
+        [ -n "$first" ] || first="$server"
+        case "$server" in m4-*) echo "$server"; return ;; esac
     done
-    for server in $entering; do
-        status=0
-        audits "$server" supported || status=$?
-        case "$status" in
-            0) ;;
-            4)
-                echo "!! $server's bitviewd has no audit merge: on this build, prod takes NO audit history" \
-                    "from the group leaving it; the blocks it lacks stay missing there." >&2
-                return 0
-                ;;
-            *)
-                echo "$server: could not ask its bitviewd whether it merges audits (status $status); stopping here." >&2
-                exit 1
-                ;;
-        esac
-    done
+    [ -z "$first" ] || echo "$first"
+}
+# The words of the list A that the list B has too.
+both() {
+    minus "$1" "$(minus "$1" "$2" | xargs)"
+}
+# The recorder now: among the servers in prod holding prod's tunnel ready,
+# else, as mid-flip, among all holding it ready.
+recorder() {
+    local tunnel ready rec
+    tunnel="$(role_tunnels prod | cut -d ' ' -f 1)"
+    ready="$(in_state "$tunnel" ready | xargs)"
     # shellcheck disable=SC2046
-    leaving="$(minus "$(servers | xargs)" "$entering" | xargs)"
-    echo "== Audits: $entering take the history of ${leaving:-no other server}"
-    guard_path "$work" "$work/audits"
-    rm -rf "$work/audits"
-    mkdir -p "$work/audits"
-    # shellcheck disable=SC2046,SC2086
-    for source in $(audit_order $entering) $(audit_order $leaving); do
-        i=$((i + 1))
-        fetch_audits "$source" "$work/audits/$i-$source"
-    done
-    for server in $entering; do
-        stage_audits "$server"
-    done
-    for server in $entering; do
-        restart_audits "$server"
-    done
+    rec="$(recorder_of $(both "$(wanted "$tunnel" | xargs)" "$ready"))"
+    # shellcheck disable=SC2086
+    [ -n "$rec" ] || rec="$(recorder_of $ready)"
+    echo "$rec"
 }
 
-# SERVER... in merge order, last wins: the others, then the M4s, the CPU that
-# records the canonical audits.
-audit_order() {
-    printf '%s\n' "$@" | awk '/^m4-/ { last = last " " $0; next } { printf "%s ", $0 } END { print last }' | xargs
+# Name the recorder among the servers in prod holding prod's tunnel ready but
+# SERVER... (about to leave), from the last probe: its audit-from removed,
+# every other server in prod given the recorder's address, and the rest
+# none, each only where it differs. So a recorder leaving has its successor
+# named before it goes.
+name_recorder() {
+    local tunnel members rec server want changed=''
+    tunnel="$(role_tunnels prod | cut -d ' ' -f 1)"
+    members="$(minus "$(both "$(wanted "$tunnel" | xargs)" "$(in_state "$tunnel" ready | xargs)")" "$*" | xargs)"
+    # shellcheck disable=SC2086
+    rec="$(recorder_of $members)"
+    [ -n "$rec" ] || return 0
+    for server in $(servers); do
+        answered "$server" || continue
+        want=''
+        [ "$server" = "$rec" ] || case " $members " in *" $server "*) want="http://$rec:3110" ;; esac
+        [ "$(sed -n 's/^from //p' "$work/live.$server")" != "$want" ] || continue
+        # shellcheck disable=SC2086
+        if audits "$server" follow $want; then
+            changed=1
+        else
+            echo "$server: could not say where it takes its audits from; see above." >&2
+            incomplete=1
+        fi
+    done
+    [ -z "$changed" ] || { echo "== Audits: $rec records, $(minus "$members" "$rec" | xargs) copy it"; probe; }
+}
+
+# Whether SERVER holds the recorder REC's audits of its last 3 blocks
+# (audits.sh tail), byte for byte. It first copies REC from now on
+# (audit-from); when they differ it takes REC's store (clone, check, and a
+# restart on it, as a job there) and is compared again at the same height,
+# for up to a minute while it copies a block. A server whose bitviewd has no
+# merge goes on without, said loudly. Status 1, said, when they still differ:
+# it stays out of prod.
+sync_server() {
+    local server="$1" rec="$2" tail height status
+    tail="$(audits "$rec" tail)" || { echo "$rec, the recorder, did not give its last audits; $server stays out of prod." >&2; return 1; }
+    height="$(head -n 1 <<< "$tail")"
+    [ "$(sed -n 's/^from //p' "$work/live.$server")" = "http://$rec:3110" ] || audits "$server" follow "http://$rec:3110" ||
+        { echo "$server: could not have it copy $rec's audits; it stays out of prod." >&2; return 1; }
+    [ "$(audits "$server" tail "$height")" != "$tail" ] || return 0
+    status=0
+    audits "$server" supported || status=$?
+    case "$status" in
+        0) ;;
+        4)
+            echo "!! $server's bitviewd has no audit merge: on this build it takes prod with NO audit history" \
+                "from $rec; the blocks it lacks stay missing there." >&2
+            return 0
+            ;;
+        *)
+            echo "$server: could not ask its bitviewd whether it merges audits (status $status); stopping here." >&2
+            exit 1
+            ;;
+    esac
+    echo "== Audits: $server takes $rec's store"
+    if [ ! -d "$work/audits/1-$rec" ]; then
+        guard_path "$work" "$work/audits"
+        rm -rf "$work/audits"
+        mkdir -p "$work/audits"
+        fetch_audits "$rec" "$work/audits/1-$rec"
+    fi
+    stage_audits "$server"
+    restart_audits "$server"
+    for _ in $(seq 30); do
+        [ "$(audits "$server" tail "$height")" != "$tail" ] || return 0
+        sleep 2
+    done
+    echo "$server's audits still differ from $rec's after taking its store; it stays out of prod." >&2
+    return 1
 }
 
 # Copy SOURCE's audit store into DIR here: a clone there, fetched, removed.
@@ -694,22 +724,10 @@ stage_audits() {
     done
 }
 
-# What SERVER holds as a server of next: its own tunnel, if it has one.
-own_tunnel() {
-    awk -v server="$1" '$1 == server { print $1 }' "$TUNNELS"
-}
-
-# Restart SERVER, out of its tunnels, on its staged copies, as a job there,
-# and give it its own tunnel back once it serves with them merged, saying how
-# long it took to serve again. The other entering servers get theirs first,
-# as a run cut short in an earlier restart can leave one without it.
+# Restart SERVER, out of prod, on its staged copies, as a job there, saying
+# how long it took to serve again with them merged.
 restart_audits() {
-    local server="$1" other start
-    probe
-    for other in $(entries | awk '$2 == "prod" { print $1 }'); do
-        # shellcheck disable=SC2046
-        ! up "$other" || give "$other" $(own_tunnel "$other")
-    done
+    local server="$1" start
     probe
     down "$server" || { echo "$server keeps its tunnels, so it can't restart on its audits; stopping here." >&2; exit 1; }
     # (Its place step runs in the job, from its own dots, up to date as fleet restart makes it.)
@@ -723,9 +741,6 @@ restart_audits() {
     audits "$server" merged || { echo "$server serves without having merged its audits; stopping here." >&2; exit 1; }
     echo "$server: serving again $((SECONDS - start)) s after its stop, its audits merged"
     probe
-    # shellcheck disable=SC2046
-    give "$server" $(own_tunnel "$server")
-    probe
 }
 
 # Have the run end failing, saying so, when the last converge left some tunnel
@@ -737,21 +752,48 @@ settled() {
 }
 
 # TUNNEL goes to the servers whose role gives it that serve and may take it
-# (current), then, while it keeps its floor without them, those losing it
-# leave it together.
+# (current), each first holding the recorder's audits when it is one of
+# prod's (sync_server), but only when at least its floor of them would then
+# hold it ready: so prod moves to a new commit once two servers serve it, all
+# at once. Prod's recorder is named among them; then, while it keeps its floor
+# without them, those losing it leave it together. Prod held ready by fewer
+# than its floor at its commit is said loudly.
 converge_tunnel() {
-    local tunnel="$1" wanted holders server gaining='' losing
+    local tunnel="$1" wanted holders server gaining='' synced losing need kept rec prod='' ready
     wanted="$(wanted "$tunnel" | xargs)"
     holders="$(holding "$tunnel" | xargs)"
     losing="$(minus "$holders" "$wanted" | xargs)"
     for server in $(minus "$wanted" "$holders"); do
         ! up "$server" || ! current "$server" "$tunnel" || gaining="$gaining $server"
     done
+    case " $(role_tunnels prod) " in *" $tunnel "*) prod=1 ;; esac
+    need="$(floor "$tunnel")"
+    # shellcheck disable=SC2086
+    kept="$(counted "$tunnel" $wanted | wc -l)"
+    [ $((kept + $(wc -w <<< "$gaining"))) -ge "$need" ] || gaining=''
+    if [ -n "$prod" ] && [ -n "$gaining" ]; then
+        rec="$(recorder)"
+        synced=''
+        for server in $gaining; do
+            if [ -z "$rec" ]; then
+                echo "!! No server holds $tunnel ready, so $server takes it with no recorder's audits." >&2
+                synced="$synced $server"
+            elif sync_server "$server" "$rec"; then
+                synced="$synced $server"
+            else
+                incomplete=1
+            fi
+        done
+        gaining="$synced"
+        [ $((kept + $(wc -w <<< "$gaining"))) -ge "$need" ] || gaining=''
+        probe
+    fi
     if [ -n "$gaining" ]; then
         # shellcheck disable=SC2086
         give_all + "$tunnel" $gaining
         probe
     fi
+    [ -z "$prod" ] || name_recorder
     # (Counted again just before, as gaining took time.)
     # shellcheck disable=SC2086
     if [ -n "$losing" ] && keeps_floor "$tunnel" $losing; then
@@ -759,6 +801,11 @@ converge_tunnel() {
         probe
     fi
     [ "$(in_state "$tunnel" ready | sort | xargs)" = "$(xargs -n 1 <<< "$wanted" | sort | xargs)" ] || unsettled=1
+    [ -n "$prod" ] || return 0
+    # shellcheck disable=SC2046
+    ready="$(counted "$tunnel" $(in_state "$tunnel" ready) | wc -l | xargs)"
+    [ "$ready" -ge "$need" ] ||
+        echo "!! $tunnel is held ready by $ready server(s) at prod's commit, under its floor of $need." >&2
 }
 
 # All writes happen under the fleet lock. Rename within the state directory
@@ -786,7 +833,8 @@ purge_changed() {
     while IFS=$'\t' read -r tunnel state; do
         [ -n "$state" ] && [ ! -e "$work/failed-purge.$tunnel" ] || continue
         if read -r previous 2>/dev/null < "$PURGED/$tunnel" && [ "$previous" = "$state" ]; then continue; fi
-        for server in $(wanted "$tunnel"); do
+        # (Any server may hold one of prod's.)
+        for server in $(case " $(role_tunnels prod) " in *" $tunnel "*) servers ;; *) wanted "$tunnel" ;; esac); do
             answered "$server" && continue
             echo "Skipping the cache purge of $tunnel because $server did not answer." >&2
             incomplete=1
@@ -1095,7 +1143,7 @@ apply_server() {
 
 # End fleet's own hold on SERVER, which serves again after its restart, so
 # timed work waiting for it need not wait for the rest of the run; a hold of
-# FLEET_HOLDER's stays (a release keeps it through its swap). A failed release
+# FLEET_HOLDER's stays (a release keeps it through its flip). A failed release
 # only warns: the server serves, and the run's end (unhold) releases it.
 let_go() {
     [ "$(holder "$1")" = fleet-auto ] || return 0
@@ -1200,13 +1248,13 @@ purge() {
 }
 
 # One fleet update or restart at a time, as two would take servers down at
-# once: another stops with status 3. A lock is held while its process
+# once: another stops with status 3, or BUSY. A lock is held while its process
 # lives, since this Mac last started, as a later boot's process may have its
 # number, or for its first minute, before the process writes itself in;
 # another is taken over.
 LOCK="$STATE_DIR/fleet.lock"
 lock() {
-    local booted taken
+    local booted taken busy="${1:-3}"
     mkdir -p "$(dirname "$LOCK")"
     if ! mkdir "$LOCK" 2>/dev/null; then
         booted="$(sysctl -n kern.boottime | sed -E 's/^[{] sec = ([0-9]+),.*/\1/')"
@@ -1214,7 +1262,7 @@ lock() {
         if [ "$taken" -ge "$booted" ] && { kill -0 "$(cat "$LOCK/pid" 2>/dev/null)" 2>/dev/null ||
             { [ ! -s "$LOCK/pid" ] && [ $(($(date +%s) - taken)) -lt 60 ]; }; }; then
             echo "Another fleet update or restart runs, as process $(cat "$LOCK/pid" 2>/dev/null); try again once it ends." >&2
-            exit 3
+            exit "$busy"
         fi
         rm -rf "$LOCK"
         mkdir "$LOCK"
@@ -1226,16 +1274,16 @@ lock() {
 locked=''
 
 # The one gate before fleet changes a server, which down and detach pass
-# through, and update and swap call first for all the servers they will
-# change: brain's lock for timed work on each SERVER... that has one, taken as
-# fleet-auto until this run ends (-p, kill -9 included; unhold releases it
-# sooner), so fleet never updates, restarts or swaps to a server someone
-# times, nor does timed work start on one fleet is changing. It waits a
-# second for it; then the run stops with status 4, naming the holder.
-# --force skips the gate, as for the holder running fleet on its own server. A
-# server FLEET_HOLDER holds is fleet's to change as if it took it, and counts as
-# free for a swap: a release holds next from its update until its swap, so no
-# one waiting in the line takes a server between the two.
+# through, and update calls first for all the servers it will change: brain's
+# lock for timed work on each SERVER... that has one, taken as fleet-auto until
+# this run ends (-p, kill -9 included; unhold releases it sooner), so fleet
+# never updates or restarts a server someone times, nor does timed work start
+# on one fleet is changing. It waits a second for it; then the run stops with
+# status 4, naming the holder. --force skips the gate, as for the holder
+# running fleet on its own server. A server FLEET_HOLDER holds is fleet's to
+# change as if it took it, and counts as free for prod: a release holds its
+# servers from their install until they serve prod (the flip, then joins), so
+# no one waiting in the line takes a server between the two.
 hold() {
     local server
     [ -z "${force:-}" ] || return 0
@@ -1261,18 +1309,6 @@ unhold() {
     done < "$work/held"
 }
 
-# Converge, the tunnels moving to the other group first when assign found a
-# swap due: its servers held, and the time noted (SWAPPED).
-swap() {
-    if [ -n "$swapping" ]; then
-        # shellcheck disable=SC2046
-        hold $(entries | awk '$2 == "prod" { print $1 }')
-        echo "== $(utc) Swapping: $(entries | awk '$2 == "prod" { print $1 }' | xargs) take prod"
-        mkdir -p "$STATE_DIR"
-        date +%s > "$SWAPPED"
-    fi
-    converge
-}
 
 # Leave SERVER as it is, for REASON, and have the run end incomplete (status
 # 5), as a server or tunnel that is not ready is health's to report; or broken
@@ -1318,7 +1354,7 @@ update() {
     unserved || incomplete=1
     for server in $(order "$@"); do
         if [ "$(role_of "$server")" != next ]; then
-            [ "$#" -eq 0 ] || echo "$server serves prod, so it updates once it is next."
+            [ "$#" -eq 0 ] || echo "$server serves prod, so it updates once out of it (fleet leave, as a release's install)."
         elif [ -z "${force:-}" ] && held "$server"; then
             echo "$server is held for timed work: left alone."
         else
@@ -1327,7 +1363,7 @@ update() {
     done
     # shellcheck disable=SC2086
     hold $kept
-    swap
+    converge
     if [ -n "$kept" ]; then
         # shellcheck disable=SC2086
         check_passwords $kept
@@ -1344,10 +1380,10 @@ update() {
         done
         # shellcheck disable=SC2086
         [ -z "$ready" ] || update_servers $ready
-        # A group that serves prod's pin again takes prod.
+        # Servers serving prod's pin again take prod.
         probe
         assign
-        swap
+        converge
     fi
     settled
     if [ -n "$broken" ]; then
@@ -1449,7 +1485,7 @@ minus() {
     done
 }
 
-# Give the servers their roles' tunnels now, updating nothing, as a swap due
+# Give the servers their roles' tunnels now, updating nothing, as a flip due
 # or after an outage (converge): a tunnel moved keeps its floor throughout.
 retunnel() {
     lock
@@ -1459,10 +1495,68 @@ retunnel() {
     work="$(mktemp -d)"
     trap 'unhold; rm -rf "$work" "$LOCK"' EXIT
     roles
-    swap
+    converge
     settled
     [ -z "$incomplete" ] || exit 1
     echo "Every server has its tunnels."
+    announce_pages
+}
+
+# Take SERVER out of prod's tunnels, keeping its own: only while each keeps
+# its floor at prod's commit without it, else status 75, nothing changed, as
+# when another fleet run holds the lock, so a hold waiting on it stays in
+# line. A recorder names its successor first. brain's SERVER-lock runs this
+# before a take of a server in prod.
+leave_prod() {
+    local server="$1" shared tunnel
+    lock 75
+    cf_logged_in
+    work="$(mktemp -d)"
+    trap 'rm -rf "$work" "$LOCK"' EXIT
+    roles
+    answered "$server" || { echo "$server did not answer, so what it holds is unknown." >&2; exit 1; }
+    shared="$(minus "$(tokens "$server")" "$server" | xargs)"
+    [ -n "$shared" ] || { echo "$server is out of prod."; return 0; }
+    for tunnel in $shared; do
+        keeps_floor "$tunnel" "$server" || exit 75
+    done
+    name_recorder "$server"
+    # shellcheck disable=SC2046
+    give "$server" $(minus "$(tokens "$server")" "$shared")
+    probe
+    purge_changed
+    echo "$(utc) $server: out of prod"
+}
+
+# Put SERVER back in prod once it serves prod's commit (waiting up to
+# $ready_timeout while it starts or catches up), with no hold on it but
+# FLEET_HOLDER's: a converge, in which it first takes the recorder's audits
+# (sync_server). Fails, saying why, when it serves another commit, is held or
+# busy, or does not end in prod.
+join_prod() {
+    local server="$1" pin
+    # (Before the lock, which another run may need meanwhile.)
+    wait_serving "$server"
+    lock
+    cf_logged_in
+    fetch_tokens
+    work="$(mktemp -d)"
+    trap 'unhold; rm -rf "$work" "$LOCK"' EXIT
+    roles
+    pin="$(cat "$work/pin.prod")"
+    if ! at_pin "$server" "$pin"; then
+        echo "$server serves $(serving_state "$work/live.$server" | sed -n 's/.*rev=\([0-9a-f]*\).*/\1/p' | cut -c 1-9), not prod's ${pin:0:9}: install that first (brain's release/install.sh)." >&2
+        exit 1
+    fi
+    if [ "$(role_of "$server")" != prod ]; then
+        echo "$server can't take prod: $(busy "$server" && echo "a job of fleet's runs there" || echo "held ($(holder "$server"))")." >&2
+        exit 1
+    fi
+    converge
+    settled
+    in_state "$(role_tunnels prod | cut -d ' ' -f 1)" ready | grep -qx "$server" ||
+        { echo "$server is not in prod; see above." >&2; exit 1; }
+    echo "$(utc) $server: in prod"
     announce_pages
 }
 
@@ -1617,21 +1711,21 @@ status() {
     unserved || true
 }
 
-# Say so, failing, when prod's branch names a commit no group runs on every
-# server: no group can take prod on it (assign), and fleet builds nothing, so a
-# release installs it (brain's fleet-build/release/install.sh). A group that
-# runs it but cannot take prod yet (held, busy, catching up) is waited for.
+# Say so, failing, when prod's branch names a commit fewer servers run than
+# its floor: prod can't move to it (converge), and fleet builds nothing, so a
+# release installs it, or rolls back to it in seconds where every server keeps
+# it as previous (brain's fleet-build/release.sh). Servers that run it but
+# can't take prod yet (held, busy, catching up) are waited for.
 unserved() {
-    local pin group servers server
+    local pin server count=0 need
     pin="$(cat "$work/pin.prod")"
-    while read -r group servers; do
-        for server in $servers; do
-            at_pin "$server" "$pin" || continue 2
-        done
-        return 0
-    done < <(groups)
-    echo "prod has ${pin:0:8}, which no group runs; install it on the next group (held), with the binaries its release built:" >&2
-    echo "  brain/notes/mono/fleet-build/release/install.sh prepare $pin OUT SERVER... && install.sh install $pin OUT; then fleet update" >&2
+    need="$(floor "$(role_tunnels prod | cut -d ' ' -f 1)")"
+    for server in $(servers); do
+        ! at_pin "$server" "$pin" || count=$((count + 1))
+    done
+    [ "$count" -lt "$need" ] || return 0
+    echo "prod has ${pin:0:8}, which $count server(s) run, under its floor of $need; release it:" >&2
+    echo "  brain/notes/mono/fleet-build/release.sh $pin" >&2
     return 1
 }
 
@@ -1649,7 +1743,7 @@ cf_logged_in() {
 # keeps them at hand, so a new workstation needs no more than cf's login.
 fetch_tokens() {
     local list='' name id token
-    for name in $(awk '$1 == "group" || $1 == "role" { for (i = 3; i <= NF; i++) print $i }' "$CONF" | sort -u); do
+    for name in $(awk '$1 == "servers" { for (i = 2; i <= NF; i++) print $i } $1 == "role" { for (i = 3; i <= NF; i++) print $i }' "$CONF" | sort -u); do
         [ -z "$(tunnel_id "$name")" ] || continue
         # Only when a token is missing, so a run with all of them at hand does
         # without Cloudflare's API.
@@ -1768,9 +1862,8 @@ init() {
 
 # fleet health, hourly from its LaunchAgent: what each server does and how
 # many serve prod's tunnel against its floor, logged, kept and reported. It
-# changes nothing: the next group's servers install what a release or a run
-# by hand gives them, so no hourly install lands on a mini a release or a
-# bench is using. ship status says when no check succeeded for over 3 days.
+# changes nothing: the servers install what a release or a run by hand gives
+# them, so no hourly install lands on a mini a release or a bench is using. ship status says when no check succeeded for over 3 days.
 #
 # What fails reaches the owner once it has lasted $persist, as a server
 # restarting or recomputing for an hour is no news. Prod's tunnel below its
@@ -1967,6 +2060,14 @@ case "$command" in
         ;;
     update)
         update "$@"
+        ;;
+    leave)
+        [ "$#" -eq 1 ] || usage
+        leave_prod "$1"
+        ;;
+    join)
+        [ "$#" -eq 1 ] || usage
+        join_prod "$1"
         ;;
     *) usage ;;
 esac

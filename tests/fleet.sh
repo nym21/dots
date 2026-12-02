@@ -174,6 +174,9 @@ case "$cmd" in
         fi
         read -r job < "$M/job" || job=''
         echo "job $job"
+        from=''
+        [ ! -e "$M/audit-from" ] || read -r from < "$M/audit-from"
+        echo "from $from"
         tokens='' applied=''
         while read -r t; do tokens="$tokens $t"; done 2> /dev/null < "$M/tokens"
         while read -r t; do applied="$applied $t"; done < "$M/applied"
@@ -224,6 +227,7 @@ case "$cmd" in
             # A restart on the audit copies fleet staged, which it merges (sync_audits).
             *"ship stop bitviewd && if "*"audits.sh place; then "*)
                 echo "$host" >> "$SIM/merged"
+                [ -e "$M/no-take" ] || cp "$SIM/last-clone" "$M/audit"
                 restart
                 ;;
         esac
@@ -236,24 +240,41 @@ case "$cmd" in
     "git -C ~/Developer/dots pull -q --ff-only" | "tail -n +"* | *"tailscale.sh --check" | "rm -f ~/.config/dots/password") ;;
     *"ship status") echo "$(cut -d ' ' -f 1 "$M/mode") $(get running)" ;;
     *password* | *"sudo -S"*) cat > /dev/null ;;
-    # server/audits.sh, streamed: a mini with no-merge runs a bitviewd from
+    # server/audits.sh, streamed. A mini's store is the token in its audit
+    # file: tail answers it (or, with $SIM/follower, the token of the recorder
+    # its audit-from names, as bitviewd's copy would), a clone notes it, a
+    # place takes the last clone's. A mini with no-merge runs a bitviewd from
     # before the merge, which fails supported (4) and every check, one with
     # no-ask can't be asked (2), one with torn fails every check, one with
     # clone-fails answers but can't clone, one with drop-once drops its first
-    # clone's connection (255).
+    # clone's connection (255), one with no-take keeps its own store.
     "bash -s -- "*)
         cat > /dev/null
         echo "$host ${cmd#bash -s -- }" >> "$SIM/audits"
-        case "${cmd#bash -s -- }" in
+        set -- ${cmd#bash -s -- }
+        case "$1" in
             supported)
                 [ ! -e "$M/no-ask" ] || exit 2
                 [ ! -e "$M/no-merge" ] || exit 4
                 ;;
             clone)
                 if [ -e "$M/drop-once" ]; then rm "$M/drop-once"; exit 255; fi
-                [ ! -e "$M/clone-fails" ]
+                [ ! -e "$M/clone-fails" ] && cp "$M/audit" "$SIM/last-clone"
                 ;;
-            check*) [ ! -e "$M/torn" ] && [ ! -e "$M/no-merge" ] ;;
+            check) [ ! -e "$M/torn" ] && [ ! -e "$M/no-merge" ] ;;
+            tail)
+                echo "${2:-100}"
+                if [ -e "$SIM/follower" ] && [ -s "$M/audit-from" ]; then
+                    r="$(sed 's|^http://||; s|:3110$||' "$M/audit-from")"
+                    cat "$SIM/m/$r/audit"
+                else
+                    cat "$M/audit"
+                fi
+                ;;
+            follow)
+                if [ -n "${2:-}" ]; then echo "$2" > "$M/audit-from"; else rm -f "$M/audit-from"; fi
+                echo "$host: follow ${2:-none}" >> "$SIM/events"
+                ;;
         esac
         ;;
     *) echo "fake ssh: $host: $cmd" >&2; exit 1 ;;
@@ -295,9 +316,8 @@ printf '#!/bin/bash\n' > "$FAKES/sleep"
 chmod +x "$FAKES"/*
 
 
-# The four minis in fleet.conf's two groups: a (m4-1 m6-1) serving prod at
-# PROD, with prod's tunnel, b (m4-2 m6-2) serving next at NEXT; each with its
-# own.
+# The four minis: m4-1 and m6-1 serving prod at PROD, with prod's tunnel,
+# m4-2 and m6-2 out of it at NEXT; each with its own.
 sim_setup() {
     rm -rf "$SIM"
     mkdir -p "$SIM/pc" "$SIM/server" "$SIM/home"
@@ -332,6 +352,7 @@ sim_mini() {
     echo default | tee "$m/cache_installed" > "$m/cache_running"
     echo cf1 | tee "$m/cf_installed" > "$m/cf_running"
     echo 0 | tee "$m/down" > "$m/job"
+    echo "store-$server" > "$m/audit"
     printf '%s\n' "$@" "$server" | tee "$m/tokens" > "$m/applied"
 }
 # Run fleet ARGS... as a process group of its own.
@@ -349,18 +370,22 @@ sim_floors() {
     awk -F ' [|] ' '{ for (i = 2; i <= NF; i++) { split($i, f, ":"); if (split(f[2], h, " ") < 2) bad = 1 } }
         END { exit bad }' "$SIM/events"
 }
-# Whether the servers of group PROD serve prod at prod's pin, and the
-# others next at NEXT with no tunnel but their own, each serving.
+# Whether the servers PROD (a list) serve prod at prod's pin, and the others
+# next at NEXT with no tunnel but their own, each serving.
 sim_final() {
-    local prod="$1" next="$2" group servers server want version
-    while read -r _ group servers; do
-        for server in $servers; do
-            if [ "$group" = "$prod" ]; then want=prod version="$(cat "$SIM/pin.prod")"; else want='' version="$next"; fi
-            [ "$(printf '%s\n' $want "$server" | sort | xargs)" = "$(sort "$SIM/m/$server/applied" | xargs)" ] &&
-                [ "$(cat "$SIM/m/$server/running")" = "$version" ] &&
-                [ "$(cat "$SIM/m/$server/down")" = 0 ] && [ ! -e "$SIM/m/$server/old" ] || return 1
-        done
-    done < <(grep '^group ' "$SIM/pc/fleet.conf")
+    local prod="$1" next="$2" server want version
+    for server in m4-1 m6-1 m4-2 m6-2; do
+        if contains "$prod" "$server"; then want=prod version="$(cat "$SIM/pin.prod")"; else want='' version="$next"; fi
+        [ "$(printf '%s\n' $want "$server" | sort | xargs)" = "$(sort "$SIM/m/$server/applied" | xargs)" ] &&
+            [ "$(cat "$SIM/m/$server/running")" = "$version" ] &&
+            [ "$(cat "$SIM/m/$server/down")" = 0 ] && [ ! -e "$SIM/m/$server/old" ] || return 1
+    done
+}
+# Whether no snapshot showed prod's tunnel on servers at two versions.
+sim_one_version() {
+    ! awk -F ' [|] ' '{ for (i = 2; i <= NF; i++) { split($i, f, ":"); n = split(f[2], h, " "); delete v; c = 0
+        for (j = 1; j <= n; j++) { sub(/.*@/, "", h[j]); if (!(h[j] in v)) { v[h[j]]; c++ } } if (c > 1) bad = 1 } }
+        END { exit !bad }' "$SIM/events"
 }
 # Whether no server of group a (m4-1 m6-1) was readied in any run since setup.
 sim_a_untouched() {
@@ -385,14 +410,14 @@ sim_install() {
 sim_setup P0 N0
 echo cf2 > "$SIM/cf_version"
 check "fleet update leaves Bitview as installed, updating the rest (cloudflared)" eval \
-    'sim_fleet update && sim_final a N0 && [ "$(cat "$SIM/m/m4-2/cf_running")" = cf2 ] && [ "$(cat "$SIM/m/m4-1/cf_running")" = cf1 ]'
+    'sim_fleet update && sim_final "m4-1 m6-1" N0 && [ "$(cat "$SIM/m/m4-2/cf_running")" = cf2 ] && [ "$(cat "$SIM/m/m4-1/cf_running")" = cf1 ]'
 check "ship fetch is asked for no mode or version" eval \
     '[ "$(grep -cE "^m[46]-2 .nice -n 10 [^ ]*/ship fetch.\$" "$SIM/fetched")" = 2 ] && [ "$(($(wc -l < "$SIM/fetched")))" = 2 ]'
 
 # A version a release installed on the next group starts there, prod untouched.
 sim_setup P0 N0
 sim_install N1 m4-2 m6-2
-check "a version a release installed starts on the next group" eval 'sim_fleet update && sim_final a N1'
+check "a version a release installed starts on the next group" eval 'sim_fleet update && sim_final "m4-1 m6-1" N1'
 check "with the floors kept throughout" sim_floors
 check "the prod group untouched and serving prod throughout" eval \
     'sim_a_untouched && ! grep -q "prod:[^|]*m[46]-2@" "$EVENTS"'
@@ -408,7 +433,7 @@ sim_fleet tunnels
 : > "$SIM/purges"
 : > "$EVENTS"
 echo N1 > "$SIM/pin.prod"
-check "prod's branch moved to what the next group runs swaps the groups" eval 'sim_fleet update && sim_final b P0'
+check "prod's branch moved to what the next group runs swaps the groups" eval 'sim_fleet update && sim_final "m4-2 m6-2" P0'
 check "the group that left prod keeping its version, the way back" eval '[ "$(cat "$SIM/m/m4-1/running")" = P0 ]'
 check "and the floors kept throughout" sim_floors
 check "prod's cache purged once, after the swap" eval \
@@ -417,21 +442,26 @@ check "both entering servers restart on their merged audits before prod moves to
     '[ "$(sort "$SIM/merged" | xargs)" = "m4-2 m6-2" ] &&
      [ "$(grep -n "prod:[^|]*m[46]-2@" "$EVENTS" | head -n 1 | cut -d : -f 1)" -gt \
        "$(grep -n "^m6-2: restart" "$EVENTS" | cut -d : -f 1)" ]'
-check "taking copies of the four stores, leaving m4-1's last" eval \
-    '[ "$(awk "\$2 == \"clone\" { print \$1 }" "$SIM/audits" | xargs)" = "m6-2 m4-2 m6-1 m4-1" ]'
+check "taking one copy, of the recorder's store (m4-1, the first M4 in prod)" eval \
+    '[ "$(awk "\$2 == \"clone\" { print \$1 }" "$SIM/audits" | xargs)" = m4-1 ]'
+check "the recorder moved to m4-2, named before m4-1 left; m6-2 copies it, those out of prod record their own" eval \
+    '[ ! -e "$SIM/m/m4-2/audit-from" ] && [ "$(cat "$SIM/m/m6-2/audit-from")" = http://m4-2:3110 ] &&
+     [ ! -e "$SIM/m/m4-1/audit-from" ] && [ ! -e "$SIM/m/m6-1/audit-from" ] &&
+     [ "$(grep -n "^m6-2: follow http://m4-2:3110" "$EVENTS" | cut -d : -f 1)" -lt "$(grep -n "^m4-1: set m4-1 |" "$EVENTS" | cut -d : -f 1)" ]'
 check "fleet role names the new roles" eval \
     'sim_fleet role && [ "$(sort "$SIM/out" | xargs)" = "m4-1 next m4-2 prod m6-1 next m6-2 prod" ]'
 echo P0 > "$SIM/pin.prod"
 check "prod pushed back to what the group that left runs swaps back at once" eval \
-    'sim_fleet update && sim_final a N1 && sim_floors'
+    'sim_fleet update && sim_final "m4-1 m6-1" N1 && sim_floors'
 
 # prod's branch at a commit no group runs: nothing moves, the run says so.
 sim_setup P0 N0
 echo C1 > "$SIM/pin.prod"
-check "prod moved to a commit no group runs: prod stays, nothing installed, the run ends incomplete, saying so" eval \
+check "prod moved to a commit no server runs: prod stays, nothing installed, the run ends incomplete, saying so" eval \
     'status_is 5 sim_fleet update && grep -qx prod "$SIM/m/m4-1/applied" && grep -qx prod "$SIM/m/m6-1/applied" &&
-     [ "$(cat "$SIM/m/m4-2/running")" = N0 ] && grep -q "which no group runs" "$SIM/out" && sim_floors'
-check "fleet status says so too" eval 'sim_fleet status; grep -q "which no group runs" "$SIM/out"'
+     [ "$(cat "$SIM/m/m4-2/running")" = N0 ] && grep -q "which 0 server(s) run, under its floor of 2" "$SIM/out" && sim_floors'
+check "fleet status says so too, and names the holders prod still" eval \
+    'sim_fleet status; grep -q "which 0 server(s) run" "$SIM/out" && grep -q "^m4-1 *prod " "$SIM/out" && grep -q "^m4-2 *next " "$SIM/out"'
 
 # A promotion of what the next group runs, after its install: IndexNow told
 # once, and killed after any change, a rerun ends the same.
@@ -448,7 +478,7 @@ mkdir -p "$SIM/home/Developer/mono/scripts" "$SIM/home/Library/Application Suppo
 printf '#!/bin/bash\necho "$1 $2" >> "$SIM/announced"\n' > "$SIM/home/Developer/mono/scripts/indexnow.sh"
 chmod +x "$SIM/home/Developer/mono/scripts/indexnow.sh"
 echo P0 > "$SIM/home/Library/Application Support/dots/indexnow-prod"
-check "prod moved to what the next group was given: it takes prod" eval 'sim_fleet update && sim_final b P0 && sim_floors'
+check "prod moved to what the next group was given: it takes prod" eval 'sim_fleet update && sim_final "m4-2 m6-2" P0 && sim_floors'
 check "IndexNow told once, of the old prod commit to the new, after the swap" \
     [ "$(cat "$SIM/announced")" = "P0 N1" ]
 total="$(cat "$SIM/changes")"
@@ -458,7 +488,7 @@ for at in $(seq 1 "$total"); do
         sim_install_promoted
         KILL_AT="$at" sim_fleet update
         rm -f "$SIM/changes"
-        sim_fleet update && sim_floors && sim_final b P0 &&
+        sim_fleet update && sim_floors && sim_final "m4-2 m6-2" P0 &&
             [ "$(grep -cx prod "$SIM/purges")" -ge 1 ] && [ ! -e "$SIM/premature-purges" ] || echo "$at" >> "$TMP/broken"
     ) > /dev/null 2>&1 &
     [ $((at % 8)) -ne 0 ] || wait
@@ -471,9 +501,9 @@ check "killed after any of its $total changes (mid-swap), a rerun ends the same,
 sim_setup P0 N1
 echo N1 > "$SIM/pin.prod"
 touch "$SIM/m/m6-2/torn"
-check "a copy failing its check twice keeps the swap from happening, nothing restarted" eval \
+check "a copy failing its check twice keeps the flip from happening, m6-2 not restarted" eval \
     '! sim_fleet update && grep -qx prod "$SIM/m/m4-1/applied" && ! grep -qx prod "$SIM/m/m4-2/applied" &&
-     [ ! -s "$SIM/merged" ] && sim_floors'
+     ! grep -qx m6-2 "$SIM/merged" && sim_floors && sim_one_version'
 # So does a leaving server that answers but whose store can't be copied.
 sim_setup P0 N1
 echo N1 > "$SIM/pin.prod"
@@ -486,30 +516,30 @@ check "a leaving server answering without a copy of its audits keeps the swap fr
 sim_setup P0 N1
 echo N1 > "$SIM/pin.prod"
 touch "$SIM/m/m4-2/no-merge" "$SIM/m/m6-2/no-merge"
-check "a swap to a build without the audit merge happens, nothing merged, said loudly" eval \
-    'sim_fleet update && sim_final b P0 && [ ! -s "$SIM/merged" ] && grep -q "takes NO audit history" "$SIM/out"'
+check "a flip to a build without the audit merge happens, nothing merged, said loudly" eval \
+    'sim_fleet update && sim_final "m4-2 m6-2" P0 && [ ! -s "$SIM/merged" ] && grep -q "takes prod with NO audit history" "$SIM/out"'
 # A bitviewd that can't be asked whether it merges is no build without the
 # merge: the swap waits.
 sim_setup P0 N1
 echo N1 > "$SIM/pin.prod"
 touch "$SIM/m/m6-2/no-ask"
-check "an entering server that can't be asked about the merge keeps the swap from happening" eval \
+check "an entering server that can't be asked about the merge keeps the flip from happening" eval \
     '! sim_fleet update && grep -qx prod "$SIM/m/m4-1/applied" && ! grep -qx prod "$SIM/m/m6-2/applied" &&
-     [ ! -s "$SIM/merged" ] && sim_floors'
+     ! grep -qx m6-2 "$SIM/merged" && sim_floors && sim_one_version'
 # One dropped connection to a leaving server that answered the probe is tried again.
 sim_setup P0 N1
 echo N1 > "$SIM/pin.prod"
 touch "$SIM/m/m4-1/drop-once"
 check "a dropped connection while copying m4-1's audits is tried again, and the swap carries them" eval \
-    'sim_fleet update && sim_final b P0 && [ "$(grep -cx "m4-1 clone" "$SIM/audits")" = 2 ] &&
+    'sim_fleet update && sim_final "m4-2 m6-2" P0 && [ "$(grep -cx "m4-1 clone" "$SIM/audits")" = 2 ] &&
      ! grep -q "m4-1.*left out" "$SIM/out"'
 # A run cut short once prod's tunnels began to move: the rerun merges nothing again.
 sim_setup P0 N1
 echo N1 > "$SIM/pin.prod"
 { KILL_WHEN='m[46]-2: set [^|]*prod [|]' sim_fleet update; } 2> /dev/null
-check "(cut short with prod half moved)" eval '! sim_final b P0 && grep -q "prod:[^|]*m[46]-2@" "$EVENTS"'
+check "(cut short with prod half moved)" eval '! sim_final "m4-2 m6-2" P0 && grep -q "prod:[^|]*m[46]-2@" "$EVENTS"'
 check "a rerun after prod's tunnels began to move finishes the swap without merging again" eval \
-    'sim_fleet update && sim_final b P0 && sim_floors && [ "$(sort "$SIM/merged" | xargs)" = "m4-2 m6-2" ]'
+    'sim_fleet update && sim_final "m4-2 m6-2" P0 && sim_floors && [ "$(sort "$SIM/merged" | xargs)" = "m4-2 m6-2" ]'
 
 # A fetch that fails leaves that server as it is, and prod where it is.
 sim_setup P0 N0
@@ -518,18 +548,18 @@ check "a next server whose fetch fails is left as it is, the run fails, prod unt
     '! sim_fleet update && grep -qx prod "$SIM/m/m4-1/applied" && grep -qx prod "$SIM/m/m6-1/applied" &&
      ! grep -qx prod "$SIM/m/m4-2/applied" && grep -qx m6-2 "$SIM/m/m6-2/applied" && sim_floors'
 
-# A prod server gone: a next group on prod's commit takes prod; one on another
-# commit can't, as nothing builds it there.
+# A prod server gone: the servers out of prod on prod's commit join it; on
+# another commit they can't, as nothing builds it there.
 sim_setup P0 P0
 touch "$SIM/m/m6-1/unreachable"
-check "a prod server that does not answer has a next group on prod's commit take prod" eval \
+check "a prod server that does not answer has the servers on prod's commit join prod, each synced" eval \
     '! sim_fleet update && grep -qx prod "$SIM/m/m4-2/applied" && grep -qx prod "$SIM/m/m6-2/applied" &&
-     ! grep -qx prod "$SIM/m/m4-1/applied"'
+     grep -qx prod "$SIM/m/m4-1/applied" && [ "$(sort "$SIM/merged" | xargs)" = "m4-2 m6-2" ]'
 sim_setup P0 N0
 touch "$SIM/m/m6-1/unreachable"
-check "and a next group on another commit stays next, nothing built, the run failing" eval \
+check "and servers on another commit stay out, nothing built, the run failing, prod on one said loudly" eval \
     '! sim_fleet update && grep -qx prod "$SIM/m/m4-1/applied" && ! grep -qx prod "$SIM/m/m4-2/applied" &&
-     [ "$(cat "$SIM/m/m4-2/running")" = N0 ]'
+     [ "$(cat "$SIM/m/m4-2/running")" = N0 ] && grep -q "held ready by 1 server(s) at prod.s commit, under its floor of 2" "$SIM/out"'
 
 # A next server gone: no swap, prod untouched, the run fails.
 sim_setup P0 N1
@@ -552,7 +582,7 @@ echo > "$SIM/m/m4-2/job"
 check "a next server with a job running takes no prod" eval \
     'sim_fleet tunnels && grep -qx prod "$SIM/m/m4-1/applied" && ! grep -qx prod "$SIM/m/m4-2/applied"'
 echo 0 > "$SIM/m/m4-2/job"
-check "and once it ends, fleet tunnels swaps" eval 'sim_fleet tunnels && sim_final b P0 && sim_floors'
+check "and once it ends, fleet tunnels swaps" eval 'sim_fleet tunnels && sim_final "m4-2 m6-2" P0 && sim_floors'
 
 # A hold for timed work on a next server.
 sim_setup P0 N1
@@ -577,7 +607,7 @@ printf '#!/bin/bash\ncase "$1" in status) echo "held: release-1 since 2026-11-23
     > "$SIM/home/Developer/brain/bin/m6-2-lock"
 chmod +x "$SIM/home/Developer/brain/bin/m6-2-lock"
 check "a hold named in FLEET_HOLDER is fleet's own: its group takes prod, the lock not taken" eval \
-    'FLEET_HOLDER=release-1 sim_fleet update && grep -qx prod "$SIM/m/m6-2/applied" && [ ! -e "$SIM/takes" ] && sim_final b P0 && sim_floors'
+    'FLEET_HOLDER=release-1 sim_fleet update && grep -qx prod "$SIM/m/m6-2/applied" && [ ! -e "$SIM/takes" ] && sim_final "m4-2 m6-2" P0 && sim_floors'
 
 # The next group restarts at once, each let go once it serves: m6-2 re-indexes
 # three times as long, and the locks log their takes and releases as events.
@@ -606,14 +636,14 @@ sim_locks() {
 sim_locks
 line() { grep -n "$1" "$EVENTS" | head -1 | cut -d : -f 1; }
 check "both next servers restart before either serves again" eval \
-    'sim_fleet update && sim_final a N1 && sim_floors &&
+    'sim_fleet update && sim_final "m4-1 m6-1" N1 && sim_floors &&
      [ "$(line "^m6-2: restart")" -lt "$(line "^m4-2: serving again")" ] && [ "$(line "^m4-2: restart")" -lt "$(line "^m6-2: serving again")" ]'
 check "m4-2, serving first, is let go before m6-2 serves; both let go once" eval \
     '[ "$(line "^m4-2: hold of fleet-auto ends")" -lt "$(line "^m6-2: serving again")" ] &&
      [ "$(grep -c "hold of fleet-auto ends" "$EVENTS")" = 2 ] && [ ! -s "$SIM/lock-m4-2" ] && [ ! -s "$SIM/lock-m6-2" ]'
 sim_locks release-1
 check "a release's holds stay through its restarts" eval \
-    'FLEET_HOLDER=release-1 sim_fleet update && sim_final a N1 && ! grep -q "hold of" "$EVENTS" &&
+    'FLEET_HOLDER=release-1 sim_fleet update && sim_final "m4-1 m6-1" N1 && ! grep -q "hold of" "$EVENTS" &&
      [ "$(cat "$SIM/lock-m4-2")" = release-1 ] && [ "$(cat "$SIM/lock-m6-2")" = release-1 ]'
 rm -f "$SIM/home/Developer/brain/bin/"m[46]-2-lock
 
@@ -622,7 +652,7 @@ sim_setup P0 N0
 check "a prod server is never restarted: its tunnels would fall below their floor" eval \
     '! sim_fleet restart m4-1 && grep -q "below its floor of 2" "$SIM/out" && [ ! -s "$EVENTS" ]'
 check "a next server restarts" eval \
-    'sim_fleet restart m4-2 && sim_floors && sim_final a N0'
+    'sim_fleet restart m4-2 && sim_floors && sim_final "m4-1 m6-1" N0'
 
 sim_setup P0 N0
 first=m4-1
@@ -637,20 +667,20 @@ for at in 1 2 3 4 5 6; do
     sim_install N1 m4-2 m6-2
     echo "$at" > "$SIM/m/m6-2/fail_state"
     sim_fleet update
-    sim_floors && sim_fleet update && sim_final a N1 || broken="$broken $at"
+    sim_floors && sim_fleet update && sim_final "m4-1 m6-1" N1 || broken="$broken $at"
 done
 check "a mini that does not answer a probe keeps its tunnels, and a rerun ends right" [ -z "$broken" ]
 
 sim_setup P0 N0
 rm "$SIM/m/m6-2/tokens" "$SIM/m/m6-2/applied"
 touch "$SIM/m/m6-2/applied"
-check "a new mini gets its tunnels and its own" eval 'sim_fleet update && sim_final a N0'
+check "a new mini gets its tunnels and its own" eval 'sim_fleet update && sim_final "m4-1 m6-1" N0'
 
 sim_setup P0 N0
 for server in m4-2 m6-2; do touch "$SIM/m/$server/old"; done
 sim_fleet update
 check "the next group's workloads from before tunnels.sh's state restart in turn, within two runs" eval \
-    'sim_floors && { sim_final a N0 || { sim_fleet update && sim_floors && sim_final a N0; }; }'
+    'sim_floors && { sim_final "m4-1 m6-1" N0 || { sim_fleet update && sim_floors && sim_final "m4-1 m6-1" N0; }; }'
 
 # A next mini whose fetch failed takes its tunnel back.
 sim_setup P0 N0
@@ -667,5 +697,99 @@ sim_fleet update
 for server in m4-2 m6-2; do echo changed > "$SIM/m/$server/cache_installed"; done
 check "a flag change on the next group restarts it and purges its own hosts alone" eval \
     'sim_fleet update && [ "$(sort -u "$SIM/purges" | xargs)" = "m4-2 m6-2" ] && [ ! -e "$SIM/premature-purges" ]'
+
+
+# Step 2: all four serve prod, each out only for timed work, back by join.
+# All four at P serving prod, synced to m4-1, the recorder.
+sim_four() {
+    local server
+    sim_setup "$1" "$1"
+    for server in m4-2 m6-2; do printf 'prod\n%s\n' "$server" | tee "$SIM/m/$server/tokens" > "$SIM/m/$server/applied"; done
+    sim_fleet tunnels > /dev/null
+    : > "$EVENTS"
+    : > "$SIM/audits"
+    : > "$SIM/merged"
+}
+# SERVER held as NAME (none: free), as its lock grants a hold after fleet leave.
+sim_hold() {
+    mkdir -p "$SIM/home/Developer/brain/bin"
+    printf '#!/bin/bash\nf="$SIM/lock-%s"\ncase "$1" in status) if [ -s "$f" ]; then echo "held: $(cat "$f") since x"; else echo free; fi ;; take) [ ! -s "$f" ] || [ "$(cat "$f")" = "$2" ] || exit 75; echo "$2" > "$f" ;; release) : > "$f" ;; esac\n' \
+        "$1" > "$SIM/home/Developer/brain/bin/$1-lock"
+    chmod +x "$SIM/home/Developer/brain/bin/$1-lock"
+    printf %s "${2:-}" > "$SIM/lock-$1"
+}
+sim_four P0
+check "four serve: the recorder m4-1 records, the three others copy it" eval \
+    '[ ! -e "$SIM/m/m4-1/audit-from" ] && for s in m6-1 m4-2 m6-2; do [ "$(cat "$SIM/m/$s/audit-from")" = http://m4-1:3110 ] || exit 1; done'
+check "four serve, a hold's leave on m6-2: out at once, its own tunnel kept, 0" eval \
+    'sim_fleet leave m6-2 && sim_final "m4-1 m6-1 m4-2" P0 && sim_floors && [ ! -e "$SIM/m/m6-2/audit-from" ]'
+sim_hold m6-2 bench
+check "three serve, a second leave (m4-2): out, 0" eval 'sim_fleet leave m4-2 && sim_final "m4-1 m6-1" P0 && sim_floors'
+sim_hold m4-2 seat
+check "two serve, a third leave (m6-1): 75, nothing changed, said" eval \
+    'status_is 75 sim_fleet leave m6-1 && sim_final "m4-1 m6-1" P0 && grep -q "below its floor of 2" "$SIM/out"'
+check "a leave of a server out of prod: 0, nothing changed" eval 'sim_fleet leave m4-2 && sim_final "m4-1 m6-1" P0'
+check "fleet role names those out next" eval \
+    'sim_fleet role && [ "$(sort "$SIM/out" | xargs)" = "m4-1 prod m4-2 next m6-1 prod m6-2 next" ]'
+: > "$EVENTS"
+check "a join after a bench (its store its own), under the bench's hold: seeded from the recorder's, then in prod" eval \
+    'FLEET_HOLDER=bench sim_fleet join m6-2 && sim_final "m4-1 m6-1 m6-2" P0 && [ "$(cat "$SIM/merged")" = m6-2 ] &&
+     [ "$(cat "$SIM/m/m6-2/audit")" = store-m4-1 ] && [ "$(cat "$SIM/m/m6-2/audit-from")" = http://m4-1:3110 ] && sim_floors'
+sim_hold m6-2
+echo none > "$SIM/m/m4-2/audit"
+: > "$SIM/merged"
+touch "$SIM/m/m4-2/no-take"
+check "a join whose audits still differ after the seed: refused (1), out of prod, said" eval \
+    'FLEET_HOLDER=seat status_is 1 sim_fleet join m4-2 && ! grep -qx prod "$SIM/m/m4-2/applied" && grep -q "audits still differ" "$SIM/out" &&
+     [ ! -e "$SIM/m/m4-2/audit-from" ]'
+rm "$SIM/m/m4-2/no-take"
+check "a from-zero server (no store) seeded, then joins" eval \
+    'FLEET_HOLDER=seat sim_fleet join m4-2 && sim_final "m4-1 m6-1 m4-2 m6-2" P0 && [ "$(cat "$SIM/m/m4-2/audit")" = store-m4-1 ]'
+check "a join of a server held by another: refused (1), said" eval \
+    'sim_fleet leave m6-2 && sim_hold m6-2 bench && status_is 1 sim_fleet join m6-2 && grep -q "held (bench)" "$SIM/out"'
+sim_hold m4-2
+sim_hold m6-2
+sim_fleet tunnels > /dev/null
+: > "$SIM/merged"
+: > "$EVENTS"
+check "the recorder leaving: m4-2 named first, then m4-1 out" eval \
+    'sim_fleet leave m4-1 && sim_final "m6-1 m4-2 m6-2" P0 && [ ! -e "$SIM/m/m4-2/audit-from" ] &&
+     [ "$(cat "$SIM/m/m6-1/audit-from")" = http://m4-2:3110 ] &&
+     [ "$(grep -n "^m4-2: follow none" "$EVENTS" | cut -d : -f 1)" -lt "$(grep -n "^m4-1: set m4-1 |" "$EVENTS" | cut -d : -f 1)" ]'
+touch "$SIM/follower"
+check "with bitviewd's copy (the follower), a join needs no seed: it follows, then matches" eval \
+    'sim_fleet join m4-1 && [ ! -s "$SIM/merged" ] && sim_final "m4-1 m6-1 m4-2 m6-2" P0 && [ ! -e "$SIM/m/m4-1/audit-from" ]'
+rm "$SIM/follower"
+sim_fleet leave m6-2 > /dev/null
+echo N9 > "$SIM/m/m6-2/installed"
+echo N9 > "$SIM/m/m6-2/running"
+check "a join of a server on another commit: refused (1), said" eval \
+    'status_is 1 sim_fleet join m6-2 && grep -q "not prod.s" "$SIM/out" && ! grep -qx prod "$SIM/m/m6-2/applied"'
+
+# A release: two out, then on C (installed); a prod server dies; the flip.
+sim_four P0
+sim_fleet leave m4-2 > /dev/null
+sim_fleet leave m6-2 > /dev/null
+sim_install C1 m4-2 m6-2
+for server in m4-2 m6-2; do echo C1 > "$SIM/m/$server/running"; done
+: > "$EVENTS"
+touch "$SIM/m/m6-1/unreachable"
+check "a prod server dies mid-release (one serving): said loudly, nothing else moves" eval \
+    '! sim_fleet tunnels && grep -q "held ready by 1 server(s) at prod.s commit, under its floor of 2" "$SIM/out" &&
+     ! grep -qx prod "$SIM/m/m4-2/applied"'
+echo C1 > "$SIM/pin.prod"
+check "the flip brings it back to two: the pair takes prod (synced), m4-1 leaves, m4-2 records" eval \
+    '! sim_fleet tunnels && grep -qx prod "$SIM/m/m4-2/applied" && grep -qx prod "$SIM/m/m6-2/applied" &&
+     ! grep -qx prod "$SIM/m/m4-1/applied" && [ ! -e "$SIM/m/m4-2/audit-from" ] &&
+     [ "$(cat "$SIM/m/m6-2/audit-from")" = http://m4-2:3110 ]'
+sim_four P0
+sim_fleet leave m4-2 > /dev/null
+sim_install C1 m4-2
+echo C1 > "$SIM/m/m4-2/running"
+echo C1 > "$SIM/pin.prod"
+: > "$EVENTS"
+check "prod moved to a commit one server runs: nothing moves, never two versions behind prod, said" eval \
+    'status_is 5 sim_fleet update && grep -qx prod "$SIM/m/m4-1/applied" && ! grep -qx prod "$SIM/m/m4-2/applied" &&
+     sim_one_version && grep -q "which 1 server(s) run" "$SIM/out"'
 
 finish
