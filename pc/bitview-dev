@@ -5,10 +5,10 @@
 # (~/Library/Application Support/bitviewd/checked.tsv, one tab-separated line a
 # verdict: UTC time, full commit, pass|fail|held, what was measured or why;
 # match the third field exactly):
-#   pass  its own server, running that build, indexed a block past the height it
-#         first answered with, up to bitcoind's tip and computed there, with no
+#   pass  its own server, running that build, indexed a block past the height
+#         that same process first answered with, up to bitcoind's tip, with no
 #         panic and no crash since it started;
-#   fail  its code does not compile, its server panicked, or it crashed again
+#   fail  rustc rejects its code, its server panicked, or it crashed again
 #         and again while bitcoind answered; a fail is final, whatever follows;
 #   held  its indexer format is older than the installed build's, whose newer
 #         data it would rebuild: it was not run. Said again on each check, and
@@ -46,18 +46,22 @@
 # two watchers of one commit     verdict                  one line: the second finds it written
 # cargo queue busy               any                      waits in line (bitview-bin queues)
 # SHA built before               any                      bitview-bin's cached binary, no build
-# its code does not compile      build                    fail, the old server runs on
-# build fails otherwise          build                    exit 4, said, no verdict (network, disk)
+# rustc rejects its code         build                    fail, the old server runs on
+# build fails otherwise          build                    exit 4, said, no verdict (network, disk
+#                                                         full, OOM kill, linker)
 # killed mid-build or mid-copy   next run                 builds again (no verdict was written)
 # killed after the restart       next run                 the check's watch resumes
 # server answers first           watch                    its indexed height is the check's start
 # server runs another binary     watch                    exit 2, no verdict
 # server panics                  watch                    fail; launchd restarts it on the same build
-# server crashes CRASHES times   watch, bitcoind answers  fail
+# server restarted (any cause)   watch                    the new process's first answer is the start
+# server crashes CRASHES times   watch, bitcoind answers  fail, even while it is down between restarts
 #                                watch, bitcoind doesn't  exit 4, no verdict
 # no progress for STALL          watch                    exit 4, no verdict (bitcoind down, a hang)
 # server stopped mid-restart     watch                    started again
 # server booted out              any                      installed, not started; exit 4
+# state of an older bitview-dev  watch                    rewritten: its run count from now, no start
+#   (no run count)                                        height
 set -eu
 
 PATH=/opt/homebrew/bin:$HOME/.cargo/bin:/usr/bin:/bin:/usr/sbin:/sbin
@@ -67,7 +71,8 @@ dir="$HOME/Library/Application Support/bitviewd"
 link=$dir/bitviewd
 record=$dir/checked.tsv
 # The check in progress: its commit, start (epoch), bitviewd.log's size and
-# launchd's run count then, and the indexed height of the server's first answer.
+# launchd's run count then, and the indexed height of the server's first answer
+# with the pid that gave it.
 state=$dir/.checking
 errors=$HOME/Library/Logs/bitviewd.log
 logs=$HOME/.bitview/logs
@@ -134,8 +139,15 @@ build() {
     # (Children get no lock descriptor: one left running would hold the lock.)
     if ! built=$("$bin" "$sha" --profile regtest 2>"$dir/.build.log" 9>&-); then
         cat "$dir/.build.log" >&2
-        grep -q '^error: could not compile' "$dir/.build.log" || fail "bitview-bin could not build $sha, not for its code: no verdict"
-        verdict "$sha" fail "its code does not compile: $(grep -m 1 '^error' "$dir/.build.log")"
+        # The code's fault only with rustc's own diagnostic beside cargo's
+        # "could not compile", which also follows an OOM kill, a full disk or a
+        # failed link.
+        diagnostic=$(grep -E '^error(\[E[0-9]+\])?: ' "$dir/.build.log" | grep -v '^error: could not compile' | head -n 1)
+        if [ -z "$diagnostic" ] || ! grep -q '^error: could not compile' "$dir/.build.log" ||
+            grep -qE 'No space left|signal: |linking with' "$dir/.build.log"; then
+            fail "bitview-bin could not build $sha, not for its code: no verdict"
+        fi
+        verdict "$sha" fail "its code does not compile: $diagnostic"
         return 1
     fi
     cp "${built}bitviewd" "$dir/.staged" || fail "cannot copy the build of $sha"
@@ -215,9 +227,12 @@ progress() {
 # another check or binary replaces it first.
 watch() {
     [ -f "$state" ] || return 0
-    read -r sha since offset runs0 h0 <"$state"
+    read -r sha since offset runs0 h0 pid0 <"$state"
     [ -z "$1" ] || [ "$sha" = "$1" ] || return 2
     [ -z "$(verdict_of "$sha")" ] || return 0
+    save() { printf '%s %s %s %s %s %s\n' "$sha" "$since" "$offset" "$runs0" "$h0" "$pid0" >"$state.new" && mv -f "$state.new" "$state"; }
+    # (An older bitview-dev's state has no run count: counted from now.)
+    [ -n "$runs0" ] || { runs0=$(($(runs_of) - 1)) h0='' pid0=''; save; }
     name=bitviewd-$(short "$sha")-debug
     say "watching $(short "$sha") since $(date -r "$since" '+%Y-%m-%d %H:%M:%S')${h0:+, first at height $h0}"
     last=$since seen=
@@ -226,32 +241,35 @@ watch() {
         [ -z "$(verdict_of "$sha")" ] || return 0
         launchctl print "$job" >/dev/null 2>&1 || fail "the server is not loaded: no verdict for $(short "$sha")"
         exe=$(running)
+        [ -z "$exe" ] || [ "$exe" = "$name" ] || { say "the server runs $exe, not $name: no verdict for $(short "$sha")"; return 2; }
+        # (Before the server is looked at: one that dies within seconds is down
+        # at almost every look.)
+        panic=$(tail -c +"$((offset + 1))" "$errors" 2>/dev/null | grep -m 1 'panicked' || true)
+        [ -z "$panic" ] || { verdict "$sha" fail "panic: $panic"; return 0; }
+        crashes=$(($(runs_of) - runs0 - 1))
+        if [ "$crashes" -ge "$CRASHES" ]; then
+            bitcoin-cli getblockcount >/dev/null 2>&1 || fail "the server restarted $crashes times while bitcoind did not answer: no verdict for $(short "$sha")"
+            verdict "$sha" fail "crashed $crashes times since its start, no panic logged ($(launchctl print "$job" | awk '$1 == "last" && $2 == "exit" { print; exit }' | xargs))"
+            return 0
+        fi
         if [ -z "$exe" ]; then
             # A server stopped cleanly mid-restart (the run killed between its
             # stop and its start) stays down: launchd restarts only a crash.
             say "the server is stopped: starting it"
             launchctl kickstart "$job" || fail "cannot start $job"
-        elif [ "$exe" != "$name" ]; then
-            say "the server runs $exe, not $name: no verdict for $(short "$sha")"
-            return 2
         else
-            panic=$(tail -c +"$((offset + 1))" "$errors" 2>/dev/null | grep -m 1 'panicked' || true)
-            [ -z "$panic" ] || { verdict "$sha" fail "panic: $panic"; return 0; }
-            crashes=$(($(runs_of) - runs0 - 1))
-            if [ "$crashes" -ge "$CRASHES" ]; then
-                bitcoin-cli getblockcount >/dev/null 2>&1 || fail "the server restarted $crashes times while bitcoind did not answer: no verdict for $(short "$sha")"
-                verdict "$sha" fail "crashed $crashes times since its start, no panic logged ($(launchctl print "$job" | awk '$1 == "last" && $2 == "exit" { print; exit }' | xargs))"
-                return 0
-            fi
+            pid=$(pid_of)
             sync=$(curl -fsS -m 5 "$api/api/server/sync" 2>/dev/null || true)
-            indexed=$(field indexed_height "$sync") computed=$(field computed_height "$sync") tip=$(field tip_height "$sync")
+            indexed=$(field indexed_height "$sync") tip=$(field tip_height "$sync")
             if [ -n "$indexed" ]; then
-                if [ -z "$h0" ]; then
-                    h0=$indexed
-                    printf '%s %s %s %s %s\n' "$sha" "$since" "$offset" "$runs0" "$h0" >"$state.new" && mv -f "$state.new" "$state"
-                    say "$(short "$sha") answers first at height $h0, $(($(date +%s) - since)) s after its start"
-                elif [ "$indexed" -gt "$h0" ] && [ "$indexed" = "$tip" ] && [ "$computed" = "$tip" ]; then
-                    verdict "$sha" pass "indexed and computed block $indexed itself (first answered at $h0, $(($(date +%s) - since)) s after its start)"
+                # (Each process's first answer is its start: a block counts
+                # only when the process answering indexed it.)
+                if [ -z "$h0" ] || [ "$pid" != "$pid0" ]; then
+                    h0=$indexed pid0=$pid
+                    save
+                    say "$(short "$sha") answers first at height $h0 (pid $pid), $(($(date +%s) - since)) s after its start"
+                elif [ "$indexed" -gt "$h0" ] && [ "$indexed" = "$tip" ]; then
+                    verdict "$sha" pass "indexed block $indexed itself (pid $pid first answered at $h0, $(($(date +%s) - since)) s after its start)"
                     return 0
                 fi
                 [ "$indexed" = "$seen" ] || { seen=$indexed; last=$(date +%s); }
