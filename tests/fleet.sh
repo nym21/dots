@@ -313,7 +313,12 @@ printf '#!/bin/bash\necho %s >&2\n' "'password: \"pw\"'" > "$FAKES/security"
 # rsync of the audit copies: a local destination is made, nothing copied.
 printf '#!/bin/bash\nfor a; do :; done\ncase "$a" in *:*) ;; *) mkdir -p "$a" ;; esac\n' > "$FAKES/rsync"
 printf '#!/bin/bash\n' > "$FAKES/sleep"
+# Nothing reaches a server or Cloudflare: a call to either fails, said.
+for tool in scp curl; do printf '#!/bin/bash\necho "fake %s: $*" >&2\nexit 1\n' "$tool" > "$FAKES/$tool"; done
 chmod +x "$FAKES"/*
+for tool in ssh scp curl cf; do
+    [ "$(PATH="$FAKES:$PATH" command -v "$tool")" = "$FAKES/$tool" ] || { echo "the fake $tool is not first on PATH: nothing run"; exit 1; }
+done
 
 
 # The four minis: m4-1 and m6-1 serving prod at PROD, with prod's tunnel,
