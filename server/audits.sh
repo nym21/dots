@@ -17,13 +17,16 @@ set -euo pipefail
 #   audits.sh check NAME   bitviewd --checkaudits STAGE/NAME (a copy fleet put there)
 #   audits.sh place        every copy in STAGE goes into the store's import/, once bitviewd is stopped
 #   audits.sh merged       whether the store has no import/ left: bitviewd merged it
-#   audits.sh tail [HEIGHT]  the height, then the audit summaries of blocks HEIGHT
-#                          (default: the tip), HEIGHT-1 and HEIGHT-2 as Bitview
-#                          answers them, "none" for one it has not: what fleet
-#                          compares between a server and the recorder
+#   audits.sh tail [HEIGHT [SINCE]]  the height, then the audit summaries of
+#                          blocks HEIGHT (default: the tip) down to SINCE (at
+#                          most HEIGHT-2, its default) as Bitview answers them,
+#                          "none" for one it has not: what fleet compares
+#                          between a server and the recorder
 #   audits.sh follow [URL] ~/.config/dots/audit-from: URL, the recorder whose
 #                          audits bitviewd copies, by an atomic rename; none,
-#                          removed: this server records its own
+#                          removed: this server records its own from now on,
+#                          the tip's height noted in ~/.config/dots/audit-own
+#                          (fleet compares from there when it joins again)
 #
 # A copy put in STAGE by hand under a name after the numbers (as "repair")
 # stays until a place, and merges last, so it wins.
@@ -95,12 +98,14 @@ case "$#:${1:-}" in
     1:merged)
         [ ! -e "$STORE/import" ]
         ;;
-    1:tail | 2:tail)
+    1:tail | 2:tail | 3:tail)
         site=http://localhost:3110
         height="${2:-$(curl -fs "$site/api/blocks/tip/height")}"
-        case "$height" in '' | *[!0-9]*) echo "no height: $height" >&2; exit 1 ;; esac
+        since="${3:-$((height - 2))}"
+        case "$height:$since" in *[!0-9:]* | :* | *:) echo "no height: $height, since $since" >&2; exit 1 ;; esac
+        [ "$since" -le $((height - 2)) ] || since=$((height - 2))
         echo "$height"
-        for at in "$height" $((height - 1)) $((height - 2)); do
+        for ((at = height; at >= since; at--)); do
             hash="$(curl -fs "$site/api/block-height/$at")" && summary="$(curl -fs "$site/api/v1/block/$hash/audit-summary")" ||
                 summary=none
             echo "$summary"
@@ -110,6 +115,11 @@ case "$#:${1:-}" in
         from="$HOME/.config/dots/audit-from"
         if [ -z "${2:-}" ]; then
             rm -f "$from"
+            own="$HOME/.config/dots/audit-own"
+            height="$(curl -fs http://localhost:3110/api/blocks/tip/height)" && [ -n "$height" ] ||
+                { echo "no tip height: the audits it records from now on are compared from its last note" >&2; exit 1; }
+            printf '%s\n' "$height" > "$own.new"
+            mv -f "$own.new" "$own"
         else
             case "$2" in http://*) ;; *) echo "not a base URL: $2" >&2; exit 1 ;; esac
             mkdir -p "${from%/*}"
@@ -118,7 +128,7 @@ case "$#:${1:-}" in
         fi
         ;;
     *)
-        echo "Usage: $0 supported | clone | clear | check NAME | place | merged | tail [HEIGHT] | follow [URL]" >&2
+        echo "Usage: $0 supported | clone | clear | check NAME | place | merged | tail [HEIGHT [SINCE]] | follow [URL]" >&2
         exit 1
         ;;
 esac

@@ -98,7 +98,9 @@ ship status    # On the workstation: what only you can do, while it is missing.
 fleet init     # On the workstation: what fleet needs from you, once: logins, tunnels, passwords, Rex.
 fleet status   # On the workstation: one line per server, its role, and what is due.
 fleet role     # On the workstation: which servers serve prod and which next.
-fleet update   # On the workstation: update the next group's systems, then swap the groups when prod moves.
+fleet update   # On the workstation: update the systems of the servers out of prod; prod moves to those on its commit.
+fleet leave    # On the workstation: take a server out of prod, while two stay; a take of its lock runs it.
+fleet join     # On the workstation: put back in prod every server that may serve it; health runs it hourly.
 fleet restart  # On the workstation: restart the servers' workloads cleanly, in turn.
 fleet reboot   # On the workstation: restart the servers themselves, cleanly, in turn.
 fleet shutdown # On the workstation: turn the servers off, cleanly, in turn.
@@ -168,27 +170,35 @@ end of the run.
 ## Servers
 
 The workstation decides what each server runs. `pc/fleet.conf` lists the
-servers by their Tailscale names in groups, each an M4 and an M6, and
-`prod`'s tunnels. Mono's branches are tiers, each a prefix of the one before
-it and promoted by fast-forward: `main` the releases, `prod` what
-bitview.space runs, `next` the work in progress, and feature branches off
-`next`. next.bitview.space is retired: Cloudflare sends it to bitview.space
-with a 301 that keeps the path and query.
+servers by their Tailscale names, the floor, and `prod`'s tunnels. Mono's
+branches are tiers, each a prefix of the one before it and promoted by
+fast-forward: `main` the releases, `prod` what bitview.space runs, `next` the
+work in progress, and feature branches off `next`. next.bitview.space is
+retired: Cloudflare sends it to bitview.space with a 301 that keeps the path
+and query.
 
-One group serves prod, and never restarts. The other serves next, only its
-servers' own tunnels: releases install and bench there. No server builds
-Bitview, as a build beside a serving Bitview stalls it for a minute (memory,
-not CPU, so `nice` does not help): a release builds it on the workstation,
-once for each CPU, its code byte for byte a mini's own build, and installs it
-on the next group (brain's `fleet-build/release/install.sh`). Which group is prod is never kept, only read, each run: the group whose
-servers all serve, at the tip, the commit `prod` names, with no job of
-fleet's running there and no hold on them (see [Holds](#holds)); the group
-holding prod keeps it while it does, or while no other does. So promoting a
-commit next runs, by pushing `prod` to it, has the next `fleet tunnels` or
-`fleet update` move prod's tunnels to the next group (a swap, seconds), and
-pushing `prod` back to what the other group still runs swaps back. `prod`
-pushed to a commit no group runs moves nothing: `fleet` says so, and a
-release installs it. `fleet role` prints each server's role now.
+Every server serves prod while it serves, at the tip, the commit `prod`
+names, with no job of fleet's running there and no hold on it or waiting for
+it (see [Holds](#holds)); the others serve only their own tunnels. A server
+leaves prod only for timed work (`fleet leave`, which a take of its lock runs
+first) or a release's install, and comes back with `fleet join`, which
+`fleet health` also runs hourly: it only puts servers back, never takes one
+out or flips. No server builds Bitview, as a build beside a serving Bitview
+stalls it for a minute (memory, not CPU, so `nice` does not help): a release
+builds it on the workstation, once for each CPU, its code byte for byte a
+mini's own build, and installs it on two servers out of prod, an M4 and an
+M6 (brain's `fleet-build/release.sh`). Roles are never kept, only read, each
+run. Pushing `prod` to the commit those two run has the next `fleet tunnels`
+or `fleet update` flip: they take prod's tunnels and the servers on the old
+commit leave them together (seconds); pushed back to what the others still
+run, it flips back. `prod` pushed to a commit fewer than two servers run
+moves nothing: `fleet` says so, and a release installs it. `fleet role`
+prints each server's role now.
+
+One server in prod records block audits, the recorder, until it leaves; the
+others copy its record of each block (`~/.config/dots/audit-from`), and a
+server joins prod only once it holds the recorder's audits of every block
+since it stopped copying them, taking the recorder's store when not.
 
 Since tunnel tokens go out by name, `fleet update` first
 checks that every server is on the tailnet under its `fleet.conf` name and
@@ -205,11 +215,11 @@ one `NAME TOKEN` per line, fetching any it lacks with `cf`, so a new
 workstation needs only Cloudflare's login. Each server gets only its own
 tunnels' tokens.
 
-`prod`'s tunnel keeps a floor of servers holding it ready, a whole group,
-and a server's own tunnel one, at every step of every `fleet`
+`prod`'s tunnel keeps a floor of servers holding it ready, two at its
+commit, and a server's own tunnel one, at every step of every `fleet`
 command: a server leaves a tunnel only while the others holding it ready,
 counted just before, number at least its floor, so prod has two servers
-throughout a swap, and a prod server never restarts. Desired is the roles
+throughout a flip, and a prod server never restarts. Desired is the roles
 alone; what each server holds is what its
 tunnels run, which `fleet` reads from all of them before each step, so a run
 stopped at any moment and run again starts from there, with nothing to resume.
@@ -219,10 +229,10 @@ killing it does, leaves the tunnel on the servers leaving it too until the next
 run of `fleet update` or `fleet tunnels`.
 
 `fleet tunnels` gives the servers their roles' tunnels now and updates
-nothing, as a swap due, or after an outage: the servers gaining a tunnel take
+nothing, as a flip due, or after an outage: the servers gaining a tunnel take
 it, waiting until it is connected, then those losing it leave it together. A
 server takes one of prod's tunnels only while it runs the commit `prod`
-names; during a swap both groups' versions serve
+names; during a flip both versions serve
 prod for seconds (each ETag carries the release, so caches never hand one
 version's file to the other). The run ends failing while a tunnel's servers
 holding it ready are not those its role gives it.
@@ -248,19 +258,22 @@ span below its floor.
 
 Timed work on a server, a benchmark or a profile, holds its lock in brain,
 `~/Developer/brain/bin/SERVER-lock`, or `next-m4-lock` and `next-m6-lock`,
-which take the next group's server of that CPU, whichever it is then; the
-lock refuses a prod server. Every `fleet` command that changes a server
-(`update`, `restart`, `reboot`, `shutdown`, `tunnels`) takes its lock, as
-`fleet-auto`, before it updates it, restarts it or swaps it to prod, and
-keeps it until the run ends, or until a server it restarted serves again,
-so no timed work starts on a server fleet is changing. A run waits a second for it, then stops with status 4, naming the
-holder. `--force` goes on over a hold, as when the holder runs
-fleet on its own server (`fleet reboot --force m6-2` before a bench). `fleet
-update` leaves a held server alone, and a group with a held server never
-takes prod. A release holds next from its install to the swap and names its
-hold in `FLEET_HOLDER`: fleet changes those servers and swaps to them as if
-the holds were its own, and keeps them. fleet's own hold on a server it
-restarted ends once it serves. Nothing in `fleet.conf` changes for a hold.
+which take the last server of that CPU out of prod, else the last of that
+CPU. A take first takes the server out of prod (`fleet leave`, which waits
+while prod needs it for its floor); the lock's gate then refuses a grant on a
+server back in prod. Every `fleet` command that changes a server (`update`,
+`restart`, `reboot`, `shutdown`, `tunnels`) takes its lock, as `fleet-auto`,
+before it updates it, restarts it or gives it prod, and keeps it until the run
+ends, or until a server it restarted serves again, so no timed work starts on
+a server fleet is changing. A run waits a second for it, then stops with
+status 4, naming the holder. `--force` goes on over a hold, as when the holder
+runs fleet on its own server (`fleet reboot --force m6-2` before a bench).
+`fleet update` leaves a held server alone, and a server held or waited for
+never takes prod. A release holds its servers from their install to their
+join and names its hold in `FLEET_HOLDER`: fleet changes those servers and
+gives them prod as if the holds were its own, and keeps them. fleet's own hold
+on a server it restarted ends once it serves. Nothing in `fleet.conf` changes
+for a hold.
 
 ### Setting up
 
@@ -284,14 +297,14 @@ In a terminal, in turn:
 
 ### Updates
 
-`fleet update [SERVER...]`, all of them by default, updates the next group's
-servers among them, never prod's, and never their Bitview, which a release
+`fleet update [SERVER...]`, all of them by default, updates the servers out
+of prod among them, never prod's, and never their Bitview, which a release
 installs:
 
 1. It pins `prod`'s commit and works out the roles (see [Servers](#servers)),
-   swapping first when one is due, and says so, ending incomplete, when no
-   group serves that commit.
-2. It readies the next group's servers at once, and runs `ship fetch` there at
+   flipping first when one is due, and says so, ending incomplete, when fewer
+   than two servers run that commit.
+2. It readies the servers out of prod at once, and runs `ship fetch` there at
    a low priority. That
    does all of `ship update` that restarts nothing: Homebrew, Rust, Cargo, Rex's
    newest build, the cleanup, and Apple's other updates
@@ -318,10 +331,10 @@ installs:
    then turned off where one was on (`server/updates-off.sh`). A server that
    restarted lets its hold go here, so timed work waiting for it starts while
    the others still re-index (11-29: two servers held 3.1 h for 1.5 h each).
-5. Once all serve, they get their tunnels back as in `fleet tunnels`. Then a group that
-   serves `prod`'s commit again takes prod (the swap). Caches are purged as there,
-   and IndexNow told of the pages a new prod commit changed, once the prod
-   group serves it.
+5. Once all serve, they get their tunnels back as in `fleet tunnels`, and those
+   on `prod`'s commit take prod (a flip, when it moved). Caches are purged as
+   there, and IndexNow told of the pages a new prod commit changed, once every
+   prod server serves it.
 
 A release that cannot serve beside the one before it is switched by hand that
 day; `fleet` has no such mode.
@@ -332,8 +345,7 @@ tunnels in November 2026, so each mini's running one restarts into the new
 one, as `ship apply` does for any change of it. Until then, a mini on the old
 one counts as holding its tunnels while each of its `cloudflared` is
 connected, and `set` has it take a new token file with its own reload. A
-next server restarts into the new one at its next update, a prod one once it
-is next.
+server restarts into the new one at its next update out of prod.
 
 Every connection to a server has keepalives, so one that goes away mid-step
 ends rather than waits, and one that stops answering while it readies is left
@@ -346,13 +358,13 @@ the connection fares, while `fleet` follows its output and, after a lost
 connection, takes it up again, one job at a time on each server, a later one
 waiting for an earlier one, as of a run cut short.
 
-Nothing updates the servers by itself: the next group's servers install the
-Bitview a release builds for them, and what a release's or a hand's `fleet
-update` gives them: Homebrew, Rust, Rex, cloudflared, Bitcoin Core, Tailscale, and macOS's
-updates, major upgrades included, which a prod server gets once it is next.
+Nothing updates the servers by itself: a server out of prod installs the
+Bitview a release builds for it, and what a release's or a hand's `fleet
+update` gives it: Homebrew, Rust, Rex, cloudflared, Bitcoin Core, Tailscale, and macOS's
+updates, major upgrades included, which a prod server gets once it is out.
 An hourly install of `next`'s newest commit only collided with the releases
 and benches those servers are for: on 2026-11-30 one started a full reindex
-under a release. `fleet tunnels`, which a promotion runs, makes the swap and
+under a release. `fleet tunnels`, which a promotion runs, makes the flip and
 tells search engines which pages the new prod version changed.
 `fleet reboot [SERVER...]` and `fleet shutdown [SERVER...]` restart or turn
 off the Macs themselves, one at a time, each as a job with its password lent:
@@ -365,9 +377,12 @@ fresh boot before a benchmark keeps runs comparable.
 
 One `fleet update`, `restart`, `reboot` or `shutdown` runs at a time: another stops at once.
 `fleet health`, which a LaunchAgent that setup and `ship update` install runs
-hourly, logs to `~/Library/Logs/fleet-health.log` one line: what each server
-does (serving, catching up, held by whom, updating, crashed, not serving or
-unreachable) and how many serve prod's tunnel against its floor.
+hourly, first runs `fleet join` (a server back from timed work, or a
+recorder gone and replaced), then logs to `~/Library/Logs/fleet-health.log`
+one line: what each server does (serving, catching up, held by whom,
+updating, crashed, not serving or unreachable) and how many serve prod's
+tunnel against its floor. It also fails a server free at prod's commit yet
+out of prod, and a keep `fleet status` calls loud.
 A failure that lasts 3 hours reaches the owner: prod's tunnel below its floor,
 as when one of its servers fails, by one text (brain's `ping --now`) at
 its start and one when it recovers; a server failing by one line in brain's
@@ -395,8 +410,13 @@ has `SplatEnabled` on and `ConfigDataInstall` unset (reads as on). m4-2 gets
 
 `fleet status` prints a line per server with its role, and flags a server
 whose tunnels differ from its role's, a tunnel that serves more than one
-version, `prod` naming a commit no group serves, and a macOS
-update downloaded for `fleet update` to install.
+version, `prod` naming a commit fewer than two servers run, and a macOS
+update downloaded for `fleet update` to install. Under each server, its keep
+(brain's `release/install-mini.sh`: the commit before, its binary and an APFS
+clone of its data): the commit, its age, and how much the disk grew since, an
+upper bound on the clone's own share; loudly a second copy of the data beside
+it, and a server at prod's commit keeping another than prod's previous, which
+fleet records at each flip (`~/Library/Application Support/dots/prod`).
 
 Cloudflare emails when the shared `prod` tunnel goes down, comes
 back, or degrades. Each server's own tunnel sends no email.
