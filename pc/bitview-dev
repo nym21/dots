@@ -28,6 +28,8 @@
 #   bitview-dev now         checks next's tip now, ahead of a check in progress
 #   bitview-dev check SHA   checks that commit now, the same way, and waits for
 #                           its verdict
+#   bitview-dev verdict SHA prints its recorded verdict (pass, fail or nothing),
+#                           starting nothing
 # Exit: 0 pass, 1 fail, 3 held, 2 replaced by another check before a verdict,
 # 4 no verdict: an error said last (the build failed for another reason than
 # its code, the server is not loaded, it made no progress for STALL).
@@ -313,5 +315,6 @@ case "$#:${1:-}" in
     0:) watch ""; check "$(next)" ;;
     1:now) check "$(next)" ;;
     2:check) sha=$(full "$2") || fail "commit $2 is not in mono"; check "$sha" ;;
-    *) fail "usage: bitview-dev [now | check SHA]" ;;
+    2:verdict) sha=$(full "$2") || fail "commit $2 is not in mono"; verdict_of "$sha" ;;
+    *) fail "usage: bitview-dev [now | check SHA | verdict SHA]" ;;
 esac
