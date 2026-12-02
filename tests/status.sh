@@ -26,7 +26,8 @@ check "a workload down: 1" [ "$(exits 'workloads=2 names="prod m4-1" ready=2 beh
 # The line ship status prints, as fleet status relays it ("SERVER ROLE LINE"),
 # read by brain's fleet-build/release.sh (not_ready, systems): a pending
 # restart says "restart pending", and macOS and Core read as there.
-line_block="$(sed -n '/^short() {/,/log -1 --format=%h)"$/p' "$REPO/server/status.sh")"
+# (Its data dir here: $TMP/bitview.)
+line_block="$(sed -n '/^short() {/,/log -1 --format=%h)" "$(kept)"$/p' "$REPO/server/status.sh" | sed "s|/Volumes/External/bitview|$TMP/bitview|g")"
 status_line() { # INSTALLED-COMMIT RUNNING-COMMIT
     (
         local installed_commit=$1
@@ -47,4 +48,15 @@ serving="m4-2   next $(status_line "$a" "$a")"
 check "release.sh reads a pending restart" [ "$(awk '/restart pending/ { print $1, "restart pending"; next } $3 == "unreachable" { print $1, "unreachable" }' <<< "$pending")" = "m4-2 restart pending" ]
 check "release.sh reads a server serving what is installed as ready" [ -z "$(awk '/restart pending/ { print $1; next } $3 == "unreachable" { print $1 }' <<< "$serving")" ]
 check "release.sh reads macOS and Core" [ "$(sed -nE 's/^([^ ]+) .*, macOS ([^ ,(]+).*, Core ([^ ,]+),.*/\1 macOS \2, Core \3/p' <<< "$pending")" = "m4-2 macOS 27.2, Core v32.1.0" ]
+# A keep (brain's install-mini.sh): its commit, age and unshared size last, from private-size (faked: 1 GiB), and a
+# second copy beside it said.
+mkdir -p "$TMP/.config/dots" "$TMP/.cache/dots" "$TMP/bitview/plugins.previous" "$TMP/bitview/plugins.aside"
+echo "$b" > "$TMP/.config/dots/previous"
+printf '#!/bin/sh\necho 1073741824\n' > "$TMP/.cache/dots/private-size"
+chmod +x "$TMP/.cache/dots/private-size"
+kept="m4-2   next $(status_line "$a" "$a")"
+check "the line ends with the keep's commit, age and unshared size, and a second copy" \
+    eval '[ "${kept##*, dots abc1234}" = ", keeps bbbbbbbb 0h 1.0 GiB unshared, second copy plugins.aside" ]'
+check "release.sh still reads it: ready, macOS and Core" eval \
+    '[ -z "$(awk "/restart pending/ { print \$1 }" <<< "$kept")" ] && [ "$(sed -nE "s/^([^ ]+) .*, macOS ([^ ,(]+).*, Core ([^ ,]+),.*/\1 macOS \2, Core \3/p" <<< "$kept")" = "m4-2 macOS 27.2, Core v32.1.0" ]'
 finish

@@ -94,10 +94,30 @@ waiting="$(cat "$HOME/.config/dots/macos-downloaded" 2>/dev/null || true)"
 [ "$waiting" != "$macos" ] || waiting=''
 # Bitcoin Core's installed version, as `bitcoind --version` names it: v32.1.0.
 core="$(bitcoind --version 2>/dev/null | awk 'NR == 1 { for (i = 1; i <= NF; i++) if ($i ~ /^v[0-9]/) { print $i; exit } }')"
-printf '%s %s, workloads %s/3%s%s, tunnels %s %s/%s ready, %s behind, %s free, macOS %s%s, Core %s, Rex %s, dots %s\n' \
+# The keep, last, so release.sh's readers of the line are untouched: brain's release/install-mini.sh keeps the commit
+# before (~/.config/dots/previous) with an APFS clone of the data dir; its unshared size, what deleting it frees, is
+# APFS's private size of each file, summed (private-size.c, built here on first use or when it changed). Any other
+# plugins.* beside it is a second copy, said.
+kept() {
+    local previous="$HOME/.config/dots/previous" tool="$HOME/.cache/dots/private-size" age bytes copy copies=""
+    if [ -s "$previous" ]; then
+        [ "$tool" -nt "$SERVER_DIR/private-size.c" ] ||
+            { mkdir -p "${tool%/*}" && cc -O2 -o "$tool" "$SERVER_DIR/private-size.c"; } >/dev/null 2>&1 || true
+        bytes="$("$tool" /Volumes/External/bitview/plugins.previous 2>/dev/null)" || bytes=''
+        age=$(($(date +%s) - $(stat -f %m "$previous")))
+        printf ', keeps %s %s %s unshared' "$(cut -c 1-8 "$previous")" \
+            "$([ "$age" -lt 172800 ] && echo "$((age / 3600))h" || echo "$((age / 86400))d")" \
+            "$(awk -v b="$bytes" 'BEGIN { if (b == "") print "? GiB"; else printf "%.1f GiB", b / 1073741824 }')"
+    fi
+    for copy in /Volumes/External/bitview/plugins.*; do
+        [ ! -e "$copy" ] || [ "${copy##*/}" = plugins.previous ] || copies="$copies ${copy##*/}"
+    done
+    [ -z "$copies" ] || printf ', second copy%s' "$copies"
+}
+printf '%s %s, workloads %s/3%s%s, tunnels %s %s/%s ready, %s behind, %s free, macOS %s%s, Core %s, Rex %s, dots %s%s\n' \
     "${mode:-no mode}" "${version:-}" "$workloads" "${down:+ (down:$down)}" "${crashed:+, crashes $crashed}" \
     "${names:-none}" "$ready" "$(wc -w <<< "$names" | tr -d ' ')" \
     "${behind:-?}" "$(df -h /Volumes/External 2>/dev/null | awk 'NR == 2 { print $4 }')" \
     "$macos" "${waiting:+ ($waiting downloaded)}" "${core:-none}" \
     "$(rex --autostart=false server status 2>/dev/null | awk '$1 == "version:" { print $2; exit }')" \
-    "$(git -C "$SERVER_DIR/.." log -1 --format=%h)"
+    "$(git -C "$SERVER_DIR/.." log -1 --format=%h)" "$(kept)"

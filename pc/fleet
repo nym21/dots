@@ -1393,44 +1393,30 @@ record_prod() {
         { echo "Could not record prod's commit in $PROD." >&2; incomplete=1; }
 }
 
-# What SERVER runs and keeps, as its own lines: "runs COMMIT"; "keeps COMMIT
-# AT USED" (brain's release/install-mini.sh keeps the commit before as
-# previous: binary, records and an APFS clone of the data dir, with the time
-# and the external volume's use in KB when it was kept, previous.used); "used
-# KB" now; "copy NAME" for each plugins.* there.
-kept_raw() {
-    ssh_to "$1" bash -s <<'KEPT'
-sed -n 's/.*rev=\([0-9a-f]*\)#.*/runs \1/p' ~/.config/dots/running/bitviewd 2>/dev/null
-p=~/.config/dots/previous
-[ ! -e "$p" ] || echo "keeps $(cat "$p") $(stat -f %m "$p.used" 2>/dev/null) $(cat "$p.used" 2>/dev/null)"
-echo "used $(df -k /Volumes/External | awk 'NR == 2 { print $3 }')"
-for c in /Volumes/External/bitview/plugins.*; do [ ! -e "$c" ] || echo "copy ${c##*/}"; done
-KEPT
-}
-# From SERVER's kept_raw RAW, a line on its keep: its commit, age and the
-# volume's growth since, an upper bound on the clone's own share (it shares
-# every block neither side has rewritten). Status 1, with a line of "!!" each,
-# on a second copy of the data beside the keep, or a server at prod's commit
-# keeping another than prod's previous ($PROD), as after a bench's return
-# installed prod over a candidate.
-keep_says() {
-    local server="$1" raw="$2" runs kept at used now copies prod='' previous='' bad=0
-    runs="$(sed -n 's/^runs //p' <<< "$raw")"
-    read -r kept at used <<< "$(sed -n 's/^keeps //p' <<< "$raw")"
-    now="$(sed -n 's/^used //p' <<< "$raw")"
-    copies="$(sed -n 's/^copy //p' <<< "$raw" | grep -vx plugins.previous | xargs)"
+# Loudly, a line of "!!" each and status 1, what SERVER's ship status LINE
+# says of its keep (brain's release/install-mini.sh keeps the commit before,
+# with an APFS clone of the data dir: ", keeps COMMIT AGE N GiB unshared"):
+# its unshared size over $keep_limit GiB, or unknown; a second copy of the
+# data beside it; or, at prod's commit, a keep other than prod's previous
+# ($PROD), as after a bench's return installed prod over a candidate. A keep
+# never expires: prod once went back 1.6 days after a release.
+keep_limit=100
+keep_loud() {
+    local server="$1" line="$2" runs kept size copies prod='' previous='' bad=0
+    runs="$(sed -nE 's/^[^#]*#([^ ,]+),.*/\1/p' <<< "$line")"
+    read -r kept size <<< "$(sed -nE 's/.*, keeps ([^ ]+) [^ ]+ ([^ ]+) GiB unshared.*/\1 \2/p' <<< "$line")"
+    copies="$(sed -nE 's/.*, second copy (.*)$/\1/p' <<< "$line")"
     read -r prod previous < "$PROD" 2>/dev/null || true
-    if [ -z "$kept" ]; then
-        echo "keeps nothing"
-    elif [ -z "$used" ] || [ -z "$now" ]; then
-        echo "keeps ${kept:0:9}, its size unknown (kept before sizes were noted)"
-    else
-        awk -v c="${kept:0:9}" -v h="$((($(date +%s) - at) / 3600))" -v k="$((now - used))" \
-            'BEGIN { printf "keeps %s, kept %d h ago; the disk grew %.1f GiB since, at most the keep'"'"'s own share\n", c, h, k / 1048576 }'
+    [ -z "$copies" ] || { echo "!! $server holds a second copy of its data beside its keep: $copies"; bad=1; }
+    if [ "$size" = '?' ]; then
+        echo "!! $server's keep has an unknown unshared size (dots server/private-size.c did not run there)"
+        bad=1
+    elif [ -n "$size" ] && awk -v n="$size" -v limit="$keep_limit" 'BEGIN { exit !(n > limit) }'; then
+        echo "!! $server's keep holds $size GiB of its own, over $keep_limit"
+        bad=1
     fi
-    [ -z "$copies" ] || { echo "!! $server holds another copy of its data beside its keep: $copies"; bad=1; }
-    if [ -n "$kept" ] && [ -n "$previous" ] && [ "$runs" = "$prod" ] && [ "$kept" != "$previous" ]; then
-        echo "!! $server runs prod's ${prod:0:9} but keeps ${kept:0:9}, not prod's previous ${previous:0:9}"
+    if [ -n "$kept" ] && [ -n "$previous" ] && [ "$runs" = "${prod:0:8}" ] && [ "$kept" != "${previous:0:8}" ]; then
+        echo "!! $server runs prod's ${prod:0:8} but keeps $kept, not prod's previous ${previous:0:8}"
         bad=1
     fi
     return "$bad"
@@ -1805,14 +1791,13 @@ status() {
     roles
     for server in $(given "$@"); do
         { on "$server" "$SHIP status" >"$work/status.$server" 2>/dev/null || echo unreachable >"$work/status.$server"; } &
-        { kept_raw "$server" >"$work/kept.$server" 2>/dev/null || : >"$work/kept.$server"; } &
     done
     wait
     while read -r server role _; do
         line="$(cat "$work/status.$server")"
         printf '%-6s %-4s %s\n' "$server" "$role" "$line"
         [ "$line" != unreachable ] || continue
-        keep_says "$server" "$(cat "$work/kept.$server")" | sed 's/^/       /' || true
+        keep_loud "$server" "$line" | sed 's/^/       /' || true
         tunnels="$(tunnels_of "$server")"
         if [ "$(sed -nE 's/.*, tunnels (.*) [0-9]+\/[0-9]+ ready,.*/\1/p' <<< "$line" | xargs -n 1 | sort | xargs)" != \
             "$(xargs -n 1 <<< "${tunnels:-none}" | sort | xargs)" ]; then
@@ -2079,7 +2064,7 @@ todo_line() {
 # nothing, when no server answers, as when this Mac is offline. Also failing:
 # a server serving prod's last recorded commit ($PROD), free and waited for by
 # no one, yet out of prod (a join that could not put it back), and a keep
-# fleet status calls loud (keep_says).
+# fleet status calls loud (keep_loud).
 health() {
     local server state states='' answered='' role tunnel ready need dir prod=''
     dir="$(mktemp -d)"
@@ -2094,13 +2079,13 @@ health() {
         case "$state" in
             crashed | 'not serving' | unreachable) echo "$state" > "$dir/$server.failing" ;;
         esac
-        [ "$state" = unreachable ] || kept_raw "$server" > "$dir/$server.kept" 2>/dev/null || true
-        if [ -s "$dir/$server.kept" ] && ! keep_says "$server" "$(cat "$dir/$server.kept")" > "$dir/$server.keep"; then
-            failing "keep.$server" "$(grep '^!!' "$dir/$server.keep" | sed 's/^!! //' | paste -sd ';' -)"
+        [ "$state" = unreachable ] || on "$server" "$SHIP status" > "$dir/$server.line" 2>/dev/null || true
+        if [ -s "$dir/$server.line" ] && ! keep_loud "$server" "$(cat "$dir/$server.line")" > "$dir/$server.keep"; then
+            failing "keep.$server" "$(sed 's/^!! //' "$dir/$server.keep" | paste -sd ';' -)"
         else
             fine "keep.$server"
         fi
-        if [ "$state" = serving ] && [ -n "$prod" ] && grep -qx "runs $prod" "$dir/$server.kept" 2>/dev/null &&
+        if [ "$state" = serving ] && [ -n "$prod" ] && grep -q "^[^#]*#${prod:0:8}," "$dir/$server.line" 2>/dev/null &&
             ! held "$server" && ! grep -qxE "($(role_tunnels prod | tr ' ' '|')) ready" "$dir/$server"; then
             failing "out.$server" "$server serves prod's ${prod:0:9}, free, yet out of prod (fleet join puts it back; its log says why not)"
         else

@@ -411,12 +411,16 @@ has `SplatEnabled` on and `ConfigDataInstall` unset (reads as on). m4-2 gets
 `fleet status` prints a line per server with its role, and flags a server
 whose tunnels differ from its role's, a tunnel that serves more than one
 version, `prod` naming a commit fewer than two servers run, and a macOS
-update downloaded for `fleet update` to install. Under each server, its keep
-(brain's `release/install-mini.sh`: the commit before, its binary and an APFS
-clone of its data): the commit, its age, and how much the disk grew since, an
-upper bound on the clone's own share; loudly a second copy of the data beside
-it, and a server at prod's commit keeping another than prod's previous, which
-fleet records at each flip (`~/Library/Application Support/dots/prod`).
+update downloaded for `fleet update` to install. `ship status` ends with the
+server's keep (brain's `release/install-mini.sh`: the commit before, its binary
+and an APFS clone of its data): its commit, age, and unshared size, what
+deleting it would free, read from the volume (`server/private-size.c`, APFS's
+private size of each file, built there on first use). `fleet status` and
+`fleet health` call loud a keep over 100 GiB of its own or of unknown size, a
+second copy of the data beside it, and a server at prod's commit keeping
+another than prod's previous, which fleet records at each flip
+(`~/Library/Application Support/dots/prod`). A keep never expires: prod once
+went back 1.6 days after a release.
 
 Cloudflare emails when the shared `prod` tunnel goes down, comes
 back, or degrades. Each server's own tunnel sends no email.

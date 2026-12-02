@@ -241,7 +241,8 @@ case "$cmd" in
         sed -E "s/.*echo (.*) > ~\/\.config\/dots\/public-url'/\1/" <<< "$cmd" > "$M/public-url"
         ;;
     "git -C ~/Developer/dots pull -q --ff-only" | "tail -n +"* | *"tailscale.sh --check" | "rm -f ~/.config/dots/password") ;;
-    *"ship status") echo "$(cut -d ' ' -f 1 "$M/mode") $(get running)" ;;
+    # (Its keep, as server/status.sh ends the line, from $M/keep.)
+    *"ship status") echo "$(cut -d ' ' -f 1 "$M/mode") v0.1.0#$(get running), dots x$(get keep)" ;;
     *password* | *"sudo -S"*) cat > /dev/null ;;
     # server/audits.sh, streamed. A mini's store is the token in its audit
     # file: tail answers it (or, with $SIM/follower, the token of the recorder
@@ -281,15 +282,6 @@ case "$cmd" in
                 echo "$host: follow ${2:-none}" >> "$SIM/events"
                 ;;
         esac
-        ;;
-    # fleet's look at a mini's keep (kept_raw): what it runs, $M/keep ("COMMIT
-    # AT USED") when it keeps one, $M/used, and its plugins.* ($M/copies).
-    "bash -s")
-        cat > /dev/null
-        echo "runs $(get running)"
-        [ ! -e "$M/keep" ] || echo "keeps $(get keep)"
-        echo "used $(get used)"
-        for c in $(get copies); do echo "copy $c"; done
         ;;
     *) echo "fake ssh: $host: $cmd" >&2; exit 1 ;;
 esac
@@ -843,25 +835,24 @@ check "a join whose first compare misses the block it is copying asks again: no 
 check "and compares every block since it stopped copying (from 90, noted at its leave), on both" eval \
     'grep -qx "m4-1 tail 100 90" "$SIM/audits" && grep -qx "m6-2 tail 100 90" "$SIM/audits"'
 
-# Each server's keep in fleet status (brain's install-mini.sh), judged against prod's previous, recorded at the flip.
+# Each server's keep, as its ship status line ends (brain's install-mini.sh), judged by fleet status and health against
+# prod's previous, recorded at the flip, and the 100 GiB limit.
 sim_four P0
 echo "P0 PP" > "$dots_state/prod"
-for server in m4-1 m6-1 m4-2 m6-2; do
-    echo "PP $(date +%s) 1000" > "$SIM/m/$server/keep"
-    echo $((1000 + 1048576)) > "$SIM/m/$server/used"
-    echo plugins.previous > "$SIM/m/$server/copies"
-done
-echo "C9 $(date +%s) 1000" > "$SIM/m/m6-1/keep"
-echo "plugins.previous plugins.aside" > "$SIM/m/m4-2/copies"
+for server in m4-1 m6-1 m4-2 m6-2; do echo ", keeps PP 0h 1.0 GiB unshared" > "$SIM/m/$server/keep"; done
+echo ", keeps C9 0h 1.0 GiB unshared" > "$SIM/m/m6-1/keep"
+echo ", keeps PP 0h 1.0 GiB unshared, second copy plugins.aside" > "$SIM/m/m4-2/keep"
+echo ", keeps PP 2d 120.5 GiB unshared" > "$SIM/m/m6-2/keep"
 sim_fleet status
-check "fleet status says each keep: its commit, age, and the disk's growth since as an upper bound on its share" \
-    grep -q "^ *keeps PP, kept 0 h ago; the disk grew 1.0 GiB since, at most the keep's own share" "$SIM/out"
+check "fleet status says each keep: its commit, age and unshared size" grep -q "^m4-1 .*, keeps PP 0h 1.0 GiB unshared$" "$SIM/out"
 check "loudly a server at prod's commit keeping another than prod's previous" \
     grep -q "!! m6-1 runs prod's P0 but keeps C9, not prod's previous PP" "$SIM/out"
-check "loudly a second copy of the data beside the keep" grep -q "!! m4-2 holds another copy of its data beside its keep: plugins.aside" "$SIM/out"
+check "loudly a second copy of the data beside the keep" grep -q "!! m4-2 holds a second copy of its data beside its keep: plugins.aside" "$SIM/out"
+check "loudly a keep over 100 GiB of its own" grep -q "!! m6-2's keep holds 120.5 GiB of its own, over 100" "$SIM/out"
 sim_fleet health > /dev/null
-check "and health keeps both failing, the good keeps fine" eval \
-    '[ -e "$dots_state/failing/keep.m6-1" ] && [ -e "$dots_state/failing/keep.m4-2" ] && [ ! -e "$dots_state/failing/keep.m4-1" ]'
+check "and health keeps the three failing, the good keep fine" eval \
+    '[ -e "$dots_state/failing/keep.m6-1" ] && [ -e "$dots_state/failing/keep.m4-2" ] && [ -e "$dots_state/failing/keep.m6-2" ] &&
+     [ ! -e "$dots_state/failing/keep.m4-1" ]'
 
 # A release: two out, then on C (installed); a prod server dies; the flip.
 sim_four P0
