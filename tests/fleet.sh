@@ -174,8 +174,14 @@ case "$cmd" in
         fi
         read -r job < "$M/job" || job=''
         echo "job $job"
+        # (A missing audit-from reads "absent" only to a probe that asks so, as
+        # the real one's cat would.)
         from=''
-        [ ! -e "$M/audit-from" ] || read -r from < "$M/audit-from"
+        if [ -e "$M/audit-from" ]; then
+            read -r from < "$M/audit-from" || true
+        else
+            case "$cmd" in *"audit-from 2>/dev/null || printf absent"*) from=absent ;; esac
+        fi
         echo "from $from"
         own=''
         [ ! -e "$M/audit-own" ] || read -r own < "$M/audit-own"
@@ -278,7 +284,7 @@ case "$cmd" in
                 fi
                 ;;
             follow)
-                if [ -n "${2:-}" ]; then echo "$2" > "$M/audit-from"; else rm -f "$M/audit-from"; echo 90 > "$M/audit-own"; fi
+                if [ -n "${2:-}" ]; then echo "$2" > "$M/audit-from"; else : > "$M/audit-from"; echo 90 > "$M/audit-own"; fi
                 echo "$host: follow ${2:-none}" >> "$SIM/events"
                 ;;
         esac
@@ -381,6 +387,11 @@ sim_floors() {
     awk -F ' [|] ' '{ for (i = 2; i <= NF; i++) { split($i, f, ":"); if (split(f[2], h, " ") < 2) bad = 1 } }
         END { exit bad }' "$SIM/events"
 }
+# Whether SERVER records its own audits: its audit-from there and empty (never
+# removed: bitviewd warns when it is absent).
+records_own() {
+    [ -e "$SIM/m/$1/audit-from" ] && [ ! -s "$SIM/m/$1/audit-from" ]
+}
 # Whether the servers PROD (a list) serve prod at prod's pin, and the others
 # next at NEXT with no tunnel but their own, each serving.
 sim_final() {
@@ -458,8 +469,8 @@ check "both entering servers restart on their merged audits before prod moves to
 check "taking one copy, of the recorder's store (m4-1, the first M4 in prod)" eval \
     '[ "$(awk "\$2 == \"clone\" { print \$1 }" "$SIM/audits" | xargs)" = m4-1 ]'
 check "the recorder moved to m4-2, named before m4-1 left; m6-2 copies it, those out of prod record their own" eval \
-    '[ ! -e "$SIM/m/m4-2/audit-from" ] && [ "$(cat "$SIM/m/m6-2/audit-from")" = http://m4-2:3110 ] &&
-     [ ! -e "$SIM/m/m4-1/audit-from" ] && [ ! -e "$SIM/m/m6-1/audit-from" ] &&
+    'records_own m4-2 && [ "$(cat "$SIM/m/m6-2/audit-from")" = http://m4-2:3110 ] &&
+     records_own m4-1 && records_own m6-1 &&
      [ "$(grep -n "^m6-2: follow http://m4-2:3110" "$EVENTS" | cut -d : -f 1)" -lt "$(grep -n "^m4-1: set m4-1 |" "$EVENTS" | cut -d : -f 1)" ]'
 check "fleet role names the new roles" eval \
     'sim_fleet role && [ "$(sort "$SIM/out" | xargs)" = "m4-1 next m4-2 prod m6-1 next m6-2 prod" ]'
@@ -733,9 +744,9 @@ sim_hold() {
 }
 sim_four P0
 check "four serve: the recorder m4-1 records, the three others copy it" eval \
-    '[ ! -e "$SIM/m/m4-1/audit-from" ] && for s in m6-1 m4-2 m6-2; do [ "$(cat "$SIM/m/$s/audit-from")" = http://m4-1:3110 ] || exit 1; done'
+    'records_own m4-1 && for s in m6-1 m4-2 m6-2; do [ "$(cat "$SIM/m/$s/audit-from")" = http://m4-1:3110 ] || exit 1; done'
 check "four serve, a hold's leave on m6-2: out at once, its own tunnel kept, 0" eval \
-    'sim_fleet leave m6-2 && sim_final "m4-1 m6-1 m4-2" P0 && sim_floors && [ ! -e "$SIM/m/m6-2/audit-from" ]'
+    'sim_fleet leave m6-2 && sim_final "m4-1 m6-1 m4-2" P0 && sim_floors && records_own m6-2'
 sim_hold m6-2 bench
 check "three serve, a second leave (m4-2): out, 0" eval 'sim_fleet leave m4-2 && sim_final "m4-1 m6-1" P0 && sim_floors'
 sim_hold m4-2 seat
@@ -754,7 +765,7 @@ echo none > "$SIM/m/m4-2/audit"
 touch "$SIM/m/m4-2/no-take"
 check "a join whose audits still differ after the seed: refused (1), out of prod, said" eval \
     'FLEET_HOLDER=seat status_is 1 sim_fleet join m4-2 && ! grep -qx prod "$SIM/m/m4-2/applied" && grep -q "audits still differ" "$SIM/out" &&
-     [ ! -e "$SIM/m/m4-2/audit-from" ]'
+     records_own m4-2'
 rm "$SIM/m/m4-2/no-take"
 check "a from-zero server (no store) seeded, then joins" eval \
     'FLEET_HOLDER=seat sim_fleet join m4-2 && sim_final "m4-1 m6-1 m4-2 m6-2" P0 && [ "$(cat "$SIM/m/m4-2/audit")" = store-m4-1 ]'
@@ -766,19 +777,22 @@ sim_fleet tunnels > /dev/null
 : > "$SIM/merged"
 : > "$EVENTS"
 check "the recorder leaving: m4-2 named first, then m4-1 out" eval \
-    'sim_fleet leave m4-1 && sim_final "m6-1 m4-2 m6-2" P0 && [ ! -e "$SIM/m/m4-2/audit-from" ] &&
+    'sim_fleet leave m4-1 && sim_final "m6-1 m4-2 m6-2" P0 && records_own m4-2 &&
      [ "$(cat "$SIM/m/m6-1/audit-from")" = http://m4-2:3110 ] &&
      [ "$(grep -n "^m4-2: follow none" "$EVENTS" | cut -d : -f 1)" -lt "$(grep -n "^m4-1: set m4-1 |" "$EVENTS" | cut -d : -f 1)" ]'
 touch "$SIM/follower"
 check "with bitviewd's copy (the follower), a join needs no seed: it follows, then matches; m4-2 stays the recorder" eval \
     'sim_fleet join m4-1 && [ ! -s "$SIM/merged" ] && sim_final "m4-1 m6-1 m4-2 m6-2" P0 &&
-     [ "$(cat "$SIM/m/m4-1/audit-from")" = http://m4-2:3110 ] && [ ! -e "$SIM/m/m4-2/audit-from" ]'
+     [ "$(cat "$SIM/m/m4-1/audit-from")" = http://m4-2:3110 ] && records_own m4-2'
 rm "$SIM/follower"
 sim_fleet leave m6-2 > /dev/null
 echo N9 > "$SIM/m/m6-2/installed"
 echo N9 > "$SIM/m/m6-2/running"
 check "a join of a server on another commit: refused (1), said" eval \
     'status_is 1 sim_fleet join m6-2 && grep -q "not prod.s" "$SIM/out" && ! grep -qx prod "$SIM/m/m6-2/applied"'
+rm "$SIM/m/m4-2/audit-from" "$SIM/m/m6-1/audit-from" "$SIM/m/m6-2/audit-from"
+check "an absent audit-from (a mini set up wrong; bitviewd warns) written by the next run: the recorder's empty, a follower's its URL, one out of prod's empty" eval \
+    'sim_fleet tunnels && records_own m4-2 && [ "$(cat "$SIM/m/m6-1/audit-from")" = http://m4-2:3110 ] && records_own m6-2'
 
 # Back as soon as it's done: fleet health's hourly join, gains only.
 dots_state="$SIM/home/Library/Application Support/dots"
@@ -823,7 +837,7 @@ rm -rf "${dots_state:?}/fleet.lock"
 sim_four P0
 touch "$SIM/m/m4-1/unreachable"
 check "a dead recorder (m4-1) is replaced by the hourly join: m4-2 records, the others copy it" eval \
-    'sim_fleet health; [ ! -e "$SIM/m/m4-2/audit-from" ] && [ "$(cat "$SIM/m/m6-1/audit-from")" = http://m4-2:3110 ] &&
+    'sim_fleet health; records_own m4-2 && [ "$(cat "$SIM/m/m6-1/audit-from")" = http://m4-2:3110 ] &&
      [ "$(cat "$SIM/m/m6-2/audit-from")" = http://m4-2:3110 ]'
 sim_four P0
 sim_fleet leave m6-2 > /dev/null
@@ -868,7 +882,7 @@ check "a prod server dies mid-release (one serving): said loudly, nothing else m
 echo C1 > "$SIM/pin.prod"
 check "the flip brings it back to two: the pair takes prod (synced), m4-1 leaves, m4-2 records" eval \
     '! sim_fleet tunnels && grep -qx prod "$SIM/m/m4-2/applied" && grep -qx prod "$SIM/m/m6-2/applied" &&
-     ! grep -qx prod "$SIM/m/m4-1/applied" && [ ! -e "$SIM/m/m4-2/audit-from" ] &&
+     ! grep -qx prod "$SIM/m/m4-1/applied" && records_own m4-2 &&
      [ "$(cat "$SIM/m/m6-2/audit-from")" = http://m4-2:3110 ]'
 sim_four P0
 sim_fleet leave m4-2 > /dev/null

@@ -302,8 +302,9 @@ follow_job() {
 # What each server runs and holds now, read from all at once into
 # $work/live.SERVER: the mode and build each of its workloads runs, as their
 # starts recorded them, then whether a job of fleet's runs there (a line
-# "job " while it does), the recorder it copies audits from ("from URL", or
-# "from " when it records its own), the height since which it records its own
+# "job " while it does), the recorder it copies audits from ("from URL";
+# "from " when it records its own; "from absent" when its audit-from is
+# missing, which bitviewd warns about), the height since which it records its own
 # ("own HEIGHT", audits.sh follow), then tunnels.sh state. Empty for one that
 # does not answer. Under the fleet lock, keep each tunnel's observations even if its
 # connection has since dropped. It can reconnect with those builds without
@@ -311,7 +312,7 @@ follow_job() {
 probe() {
     local server file state tunnel status pids=()
     for server in $(servers); do
-        { on "$server" "cat ~/.config/dots/running/bitviewd 2>/dev/null; printf 'job '; $JOB status; echo; printf 'from '; cat ~/.config/dots/audit-from 2>/dev/null; echo; printf 'own '; cat ~/.config/dots/audit-own 2>/dev/null; echo; $TUNNELS_SH state" ||
+        { on "$server" "cat ~/.config/dots/running/bitviewd 2>/dev/null; printf 'job '; $JOB status; echo; printf 'from '; cat ~/.config/dots/audit-from 2>/dev/null || printf absent; echo; printf 'own '; cat ~/.config/dots/audit-own 2>/dev/null; echo; $TUNNELS_SH state" ||
             : ; } >"$work/live.$server" 2>/dev/null &
         pids+=("$!")
     done
@@ -573,9 +574,11 @@ converge() {
 # answer it two ways. So one server in prod records them, the recorder (it
 # stays until it leaves; then the first M4 in prod in fleet.conf's order, else
 # an M6); every other server in prod copies its record of each block, as its
-# bitviewd reads ~/.config/dots/audit-from, which fleet writes
-# (name_recorder); a server out of prod records its own, from the height
-# audits.sh follow noted. A server joins prod only once it holds the
+# bitviewd reads ~/.config/dots/audit-from (server/bitview.sh's --auditfrom),
+# which fleet writes on every server (name_recorder): the recorder's URL on
+# a follower, empty on the recorder and on a server out of prod, which records
+# its own from the height audits.sh follow noted. Never removed: absent is a
+# mini set up wrong, which bitviewd warns about and the next run writes. A server joins prod only once it holds the
 # recorder's audits of every block since then (at least the last 3), byte for
 # byte (sync_server). Each join and fleet health's hourly one names the
 # recorder again, so a dead one is replaced within the hour.
@@ -613,9 +616,9 @@ recorder() {
 }
 
 # Name the recorder among the servers in prod holding prod's tunnel ready but
-# SERVER... (about to leave), from the last probe: its audit-from removed,
+# SERVER... (about to leave), from the last probe: its audit-from emptied,
 # every other server in prod given the recorder's address, and the rest
-# none, each only where it differs. So a recorder leaving has its successor
+# emptied, each only where it differs (an absent file differs). So a recorder leaving has its successor
 # named before it goes.
 name_recorder() {
     local tunnel members rec server want changed=''

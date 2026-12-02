@@ -38,19 +38,24 @@ public_url="$(cat ~/.config/dots/public-url 2>/dev/null || true)"
 # The site's public origin, which the MCP server at /mcp names itself by, the
 # same on every mini whatever its mode.
 site_url=https://bitview.space
-# TEMPORARY, for the rollout of the MCP server into bitviewd (2026-11): delete
-# once every mini runs a bitviewd that has --siteurl, a crates.io release
-# included. One from before refuses the flag and does not start, and dots
-# reaches a mini before its new build does, as when a fetch fails or the mini
-# boots in between.
-case "$(bitviewd --help)" in
-    *--siteurl*) ;;
-    *) site_url='' ;;
-esac
+# The file naming the recorder whose block audits this server copies, empty
+# while it records its own; fleet writes it (server/audits.sh follow).
+audit_from="$HOME/.config/dots/audit-from"
+# Each only to a bitviewd that has its flag: one from before refuses it and does
+# not start, and dots reaches a mini before its new build does (a fetch fails,
+# the mini boots in between), as a release's keep, swapped back, is older. So
+# not in ~/.bitview/config.toml either, which such a build refuses whole.
+# TEMPORARY: delete each case once every build a mini may run, a crates.io
+# release included, has its flag (--siteurl: the MCP server, 2026-11;
+# --auditfrom: the audit follower, 2026-12).
+help="$(bitviewd --help)"
+case "$help" in *--siteurl*) ;; *) site_url='' ;; esac
+case "$help" in *--auditfrom*) ;; *) audit_from='' ;; esac
 
 RUST_BACKTRACE=1 LOG=debug exec bitviewd \
     --bitcoindir "$EXTERNAL_VOLUME/bitcoin" \
     --bitviewdir "$EXTERNAL_VOLUME/bitview" \
     "$@" \
     ${public_url:+--publicurl "$public_url"} \
-    ${site_url:+--siteurl "$site_url"}
+    ${site_url:+--siteurl "$site_url"} \
+    ${audit_from:+--auditfrom "$audit_from"}

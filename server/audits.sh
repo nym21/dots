@@ -22,11 +22,12 @@ set -euo pipefail
 #                          most HEIGHT-2, its default) as Bitview answers them,
 #                          "none" for one it has not: what fleet compares
 #                          between a server and the recorder
-#   audits.sh follow [URL] ~/.config/dots/audit-from: URL, the recorder whose
-#                          audits bitviewd copies, by an atomic rename; none,
-#                          removed: this server records its own from now on,
-#                          the tip's height noted in ~/.config/dots/audit-own
-#                          (fleet compares from there when it joins again)
+#   audits.sh follow [URL] ~/.config/dots/audit-from, by an atomic rename:
+#                          URL, the recorder whose audits bitviewd copies;
+#                          none, empty: this server records its own from now
+#                          on, the tip's height noted in ~/.config/dots/audit-own
+#                          (fleet compares from there when it joins again).
+#                          Never removed: bitviewd warns when it is absent
 #
 # A copy put in STAGE by hand under a name after the numbers (as "repair")
 # stays until a place, and merges last, so it wins.
@@ -113,8 +114,10 @@ case "$#:${1:-}" in
         ;;
     1:follow | 2:follow)
         from="$HOME/.config/dots/audit-from"
+        mkdir -p "${from%/*}"
         if [ -z "${2:-}" ]; then
-            rm -f "$from"
+            : > "$from.new"
+            mv -f "$from.new" "$from"
             own="$HOME/.config/dots/audit-own"
             height="$(curl -fs http://localhost:3110/api/blocks/tip/height)" && [ -n "$height" ] ||
                 { echo "no tip height: the audits it records from now on are compared from its last note" >&2; exit 1; }
@@ -122,7 +125,6 @@ case "$#:${1:-}" in
             mv -f "$own.new" "$own"
         else
             case "$2" in http://*) ;; *) echo "not a base URL: $2" >&2; exit 1 ;; esac
-            mkdir -p "${from%/*}"
             printf '%s\n' "$2" > "$from.new"
             mv -f "$from.new" "$from"
         fi

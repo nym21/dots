@@ -249,7 +249,12 @@ its mode. It also passes `--publicurl` with the mini's own address,
 `https://SERVER.bitview.space`, which `fleet update` writes to
 `~/.config/dots/public-url` when the mini has its own tunnel. Clients then
 stay on the server that answered, even when they reach it through a shared
-hostname.
+hostname. It passes `--auditfrom ~/.config/dots/audit-from`, the file naming
+the recorder whose block audits it copies (empty: it records its own), which
+`fleet` writes. Each of `--siteurl` and `--auditfrom` goes only to a build
+whose `--help` has it, so an older one (a release's keep, swapped back) still
+starts; for that reason neither belongs in the config file, which such a build
+refuses whole.
 
 Bitcoin Core keeps its data in `/Volumes/External/bitcoin`. Its launcher passes
 no arguments, so put lasting options in `/Volumes/External/bitcoin/bitcoin.conf`,
