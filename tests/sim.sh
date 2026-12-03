@@ -220,6 +220,12 @@ cat > "$FAKES/cf" <<'EOF'
 case "$1 $2" in
     'auth whoami') echo '{"authenticated":true}' ;;
     'tunnels list') echo '[]' ;;
+    'tunnels connections')
+        # (A connector for each machine up whose cloudflared runs the tunnel, answering or not.)
+        for holder in "$SIM"/m/*; do
+            [ "$(cat "$holder/down")" = 0 ] && grep -qx "${5#id-}" "$holder/applied" && echo "${holder##*/}"
+        done | jq -R . | jq -s 'map({id: ., conns: [1]})'
+        ;;
     'tunnels config')
         if [ -e "$SIM/empty-ingress.${4#id-}" ]; then
             echo '{"config":{"ingress":[{"service":"http_status:404"}]}}'

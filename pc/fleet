@@ -881,7 +881,7 @@ remember() {
 # Purge once a tunnel serves and its holders report one known identity. A
 # failed purge leaves the record pending and is attempted again on a new run.
 purge_changed() {
-    local tunnel state previous server
+    local tunnel state previous server connected
     while IFS=$'\t' read -r tunnel state; do
         [ -n "$state" ] && [ ! -e "$work/failed-purge.$tunnel" ] || continue
         if read -r previous 2>/dev/null < "$PURGED/$tunnel" && [ "$previous" = "$state" ]; then continue; fi
@@ -890,7 +890,8 @@ purge_changed() {
         # keeps a new commit's pages from the edge, 12-03.)
         for server in $(case " $(role_tunnels prod) " in *" $tunnel "*) servers ;; *) wanted "$tunnel" ;; esac); do
             answered "$server" && continue
-            [ "$(connectors "$(tunnel_id "$tunnel")" | wc -l)" -gt "$(holding "$tunnel" | wc -l)" ] || continue
+            if connected="$(connectors "$(tunnel_id "$tunnel")")" &&
+                [ "$(grep -c . <<< "$connected")" -le "$(holding "$tunnel" | wc -l)" ]; then continue; fi
             echo "Skipping the cache purge of $tunnel because $server did not answer and may still serve it." >&2
             incomplete=1
             continue 2
