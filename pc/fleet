@@ -1671,12 +1671,12 @@ join_prod() {
         if busy "$server"; then
             echo "$server can't take prod: a job of fleet's runs there." >&2
             exit 1
-        elif [ -n "$(waiting "$server")" ] && ! held_by_other "$server"; then
-            echo "$server stays out of prod: $(waiting "$server" | xargs) waits for it."
-            out="$out $server"
-        else
+        elif held_by_other "$server"; then
             echo "$server can't take prod: held ($(holder "$server"))." >&2
             exit 1
+        elif [ -n "$(waiting "$server")" ]; then
+            echo "$server stays out of prod: $(waiting "$server" | xargs) waits for it."
+            out="$out $server"
         fi
     done
     gain_only=1
