@@ -885,10 +885,13 @@ purge_changed() {
     while IFS=$'\t' read -r tunnel state; do
         [ -n "$state" ] && [ ! -e "$work/failed-purge.$tunnel" ] || continue
         if read -r previous 2>/dev/null < "$PURGED/$tunnel" && [ "$previous" = "$state" ]; then continue; fi
-        # (Any server may hold one of prod's.)
+        # (Any server may hold one of prod's. One that doesn't answer stops the purge only while Cloudflare still has
+        # more connectors on the tunnel than the servers that answer hold: one switched off serves nothing, so it never
+        # keeps a new commit's pages from the edge, 12-03.)
         for server in $(case " $(role_tunnels prod) " in *" $tunnel "*) servers ;; *) wanted "$tunnel" ;; esac); do
             answered "$server" && continue
-            echo "Skipping the cache purge of $tunnel because $server did not answer." >&2
+            [ "$(connectors "$(tunnel_id "$tunnel")" | wc -l)" -gt "$(holding "$tunnel" | wc -l)" ] || continue
+            echo "Skipping the cache purge of $tunnel because $server did not answer and may still serve it." >&2
             incomplete=1
             continue 2
         done
