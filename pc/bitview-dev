@@ -5,9 +5,9 @@
 # (~/Library/Application Support/bitviewd/checked.tsv, one tab-separated line a
 # verdict: UTC time, full commit, pass|fail|held, what was measured or why, and
 # the commit's Rust key; match the third field exactly). A verdict holds for
-# every commit of the same Rust (the key: the git tree of crates, Cargo.toml,
-# Cargo.lock, rust-toolchain.toml and .cargo, as release.sh's same_rust), so a
-# merge that adds only pages is checked already:
+# every commit of the same Rust (the key: pc/rust-key's, the one definition
+# release.sh's gate uses too), so a merge that adds only pages, or a release's
+# version bump, is checked already:
 #   pass  its own server, running that build, indexed a block past the height
 #         that same process first answered with, up to bitcoind's tip, with no
 #         panic and no crash since it started;
@@ -74,6 +74,7 @@ set -eu
 PATH=/opt/homebrew/bin:$HOME/.cargo/bin:/usr/bin:/bin:/usr/sbin:/sbin
 mono=$HOME/Developer/mono
 bin=$HOME/Developer/dots/pc/bitview-bin
+rust_key=$HOME/Developer/dots/pc/rust-key
 dir="$HOME/Library/Application Support/bitviewd"
 link=$dir/bitviewd
 record=$dir/checked.tsv
@@ -93,12 +94,7 @@ fail() { say "$*" >&2; exit 4; }
 full() { git -C "$mono" rev-parse --verify --quiet "$1^{commit}"; }
 short() { printf '%.7s' "$1"; }
 
-# Commit $1's Rust: the files a debug build compiles, as one hash.
-# (ls-tree first on its own: a pipe would answer with hash-object's status.)
-key() {
-    tree=$(git -C "$mono" ls-tree "$1" -- crates Cargo.toml Cargo.lock rust-toolchain.toml .cargo) || return
-    { [ -z "$tree" ] || printf '%s\n' "$tree"; } | git hash-object --stdin
-}
+key() { MONO=$mono "$rust_key" "$1"; }
 
 # Commit $1's verdict into v (its Rust key into k), from its own lines and
 # those of its Rust: fail if any says so, else pass if one does. Held is not

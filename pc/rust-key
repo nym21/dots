@@ -1,0 +1,76 @@
+#!/bin/sh
+# rust-key COMMIT...: one line a commit, the hash of the Rust bitviewd builds at it. Two commits with one key build the
+# same server, so this is the one definition of "same Rust": pc/bitview-dev shares a verdict by it, and brain's
+# fleet-build release.sh (whether a release owes its gate) and release/judge.mjs (which runs are A's) compare keys.
+# The Rust: crates (less the crates bitviewd doesn't build), Cargo.toml, Cargo.lock, rust-toolchain.toml and .cargo,
+# with a release's metadata left out, since it changes no code (a release bumps the version in the manifests, the
+# lockfile and the files generated from them, and edits cargo-release's config, a metadata table Cargo ignores).
+# MONO (default ~/Developer/mono) is the repository. A failure says why and prints no key.
+set -eu
+mono=${MONO:-$HOME/Developer/mono}
+paths='crates Cargo.toml Cargo.lock rust-toolchain.toml .cargo'
+# Crates bitviewd doesn't build (cargo tree -p bitviewd -e normal,build, 12-02).
+unserved='bitview_bindgen bitview_cli bitview_client bitview_devtools bitviewd_bench bitviewd_latency blk mmpl'
+unserved_re=$(printf '%s' "$unserved" | tr ' ' '|')
+
+fail() { echo "rust-key: $*" >&2; exit 1; }
+
+# The release's metadata left out of git cat-file --batch's files (stdin, each headed by "oid blob size path"): in the
+# lockfile, the version of each package of our own (one with no source); in a manifest, the metadata tables, the
+# package's own version and a path dependency's; elsewhere, the workspace's version as a quoted string ("V" or "vV", as
+# a generated file writes it). Each file comes out under a line naming it.
+# shellcheck disable=SC2016 # (awk's own $ fields)
+normal='
+    left <= 0 && /^[0-9a-f]+ blob [0-9]+ / {
+        left = $3; path = $0; sub(/^[^ ]+ [^ ]+ [^ ]+ /, "", path)
+        kind = path ~ /(^|\/)Cargo\.lock$/ ? "lock" : path ~ /(^|\/)Cargo\.toml$/ ? "toml" : "other"
+        table = ""; skip = 0; held = ""; package = 0
+        print "normal " path; next
+    }
+    left <= 0 { next }
+    { left -= length($0) + 1 }
+    kind == "lock" {
+        if (held != "" && /^source = /) print held
+        held = ""
+        if (package && /^version = /) { held = $0; next }
+        if ($0 == "[[package]]") package = 1; else if ($0 == "") package = 0
+        print; next
+    }
+    kind == "toml" {
+        if (/^\[/) { table = $0; skip = table ~ /^\[\[?(workspace|package)\.metadata[].]/ }
+        if (skip || (table ~ /^\[(workspace|package|workspace\.package)\]$/ && /^(package\.)?version = /)) next
+        if (/path = /) { gsub(/version = "[^"]*", */, ""); gsub(/, *version = "[^"]*"/, "") }
+        print; next
+    }
+    { gsub("\"v?" vre "\"", "\"@version@\""); print }'
+
+key() {
+    c=$(git -C "$mono" rev-parse --verify --quiet "$1^{commit}") || fail "no commit $1 in $mono"
+    excludes=$(for crate in $unserved; do printf ':(exclude)crates/%s ' "$crate"; done)
+    # (A served crate naming one of them would hide that crate's changes.)
+    # shellcheck disable=SC2086
+    ! git -C "$mono" grep -qE "^($unserved_re)( *=|\.)" "$c" -- 'crates/*/Cargo.toml' $excludes ||
+        fail "a crate bitviewd builds names one of $unserved at $1: rust-key's unserved is stale (cargo tree -p bitviewd)"
+    version=$(git -C "$mono" show "$c:Cargo.toml" | sed -n 's/^package\.version = "\(.*\)"$/\1/p')
+    [ -n "$version" ] || fail "no package.version in $1's Cargo.toml"
+    vre=$(printf '%s' "$version" | sed 's/[][\.*^$+?(){}|/]/\\&/g')
+    # shellcheck disable=SC2086
+    listing=$(git -C "$mono" ls-tree -r "$c" -- $paths | grep -vE "	crates/($unserved_re)/") || fail "no Rust at $1"
+    # shellcheck disable=SC2086
+    quoted=$(git -C "$mono" grep -lE "\"v?$vre\"" "$c" -- $paths $excludes ':(exclude)*Cargo.toml' ':(exclude)Cargo.lock' |
+        sed "s/^$c://") || :
+    files=$(printf '%s\n' "$listing" | cut -f 2 | grep -E '(^|/)Cargo\.(toml|lock)$')
+    [ -z "$quoted" ] || files="$files
+$quoted"
+    {
+        # (Each of those files comes in normalized, in place of its blob.)
+        { printf '%s\n' "$files" | sed 's/^/normal	/'; printf '%s\n' "$listing"; } |
+            awk -F '\t' '$1 == "normal" { normal[$2] = 1; next } !($2 in normal)'
+        printf '%s\n' "$files" | sed "s|.*|$c:& &|" |
+            git -C "$mono" cat-file --batch='%(objectname) %(objecttype) %(objectsize) %(rest)' |
+            LC_ALL=C awk -v vre="$vre" "$normal"
+    } | git hash-object --stdin
+}
+
+[ $# -gt 0 ] || fail "usage: rust-key COMMIT..."
+for commit; do key "$commit"; done
