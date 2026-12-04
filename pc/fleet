@@ -786,9 +786,13 @@ restart_audits() {
     probe
 }
 
-# Have the run end failing, saying so, when the last converge left some tunnel
-# unsettled.
+# Name each server the last probe found silent, and have the run end failing,
+# saying so, when the last converge left some tunnel unsettled.
 settled() {
+    local server
+    for server in $(servers); do
+        answered "$server" || echo "$server did not answer, so it is off or away: left as it is, and worked around."
+    done
     [ -z "$unsettled" ] && return
     echo "Not every tunnel has the servers its role gives it; see above, and run fleet again." >&2
     incomplete=1
@@ -852,8 +856,12 @@ converge_tunnel() {
         give_all - "$tunnel" $losing
         probe
     fi
-    [ "$(in_state "$tunnel" ready | sort | xargs)" = "$(xargs -n 1 <<< "$wanted" | sort | xargs)" ] || unsettled=1
+    # (A server that doesn't answer is off or away: worked around, never waited on, and named by settled. Only
+    # prod's floor must hold now, whoever is missing.)
+    [ "$(in_state "$tunnel" ready | sort | xargs)" = "$(for server in $wanted; do ! answered "$server" || echo "$server"; done | sort | xargs)" ] ||
+        unsettled=1
     [ -n "$prod" ] || return 0
+    [ "$(in_state "$tunnel" ready | wc -l)" -ge "$need" ] || unsettled=1
     # shellcheck disable=SC2046
     ready="$(counted "$tunnel" $(in_state "$tunnel" ready) | wc -l | xargs)"
     [ "$ready" -ge "$need" ] ||
