@@ -19,7 +19,7 @@ set -euo pipefail
 #   fleet leave SERVER...      take SERVER... out of prod's tunnels, all or none,
 #                              only while the floor stays at prod's commit without
 #                              them; exit 75 when it would not, so the lock's grant
-#                              waits, its place kept
+#                              waits, its place kept (3: another fleet run)
 #   fleet join [SERVER...]     put back in prod every server that may serve it
 #                              (at prod's commit, free), taking none out;
 #                              SERVER... must end in prod (fleet health runs it
@@ -1389,13 +1389,13 @@ retunnel() {
 
 # Take SERVER... out of prod's tunnels, each keeping its own, all or none: only
 # while each tunnel keeps its floor at prod's commit without them all, else
-# status 75, nothing changed, as when another fleet run holds the lock, so the
-# grant waiting on it asks again. Read under the lock, even when all are
-# out: a join running now may be putting one back. brain's SERVER-lock runs
+# status 75, nothing changed, so the grant waiting on it asks again; 3 while
+# another fleet run holds the lock. Read under it, even when all are out: a
+# join running now may be putting one back. brain's SERVER-lock runs
 # this at its gate, just before a grant, for the taker's whole set.
 leave_prod() {
     local server shared tunnel leaving=''
-    lock 75
+    lock
     for server; do
         shared="$(on "$server" "$TUNNELS_SH state" | sed -n 's/^tokens //p')" ||
             { echo "$server did not answer, so what it holds is unknown." >&2; exit 2; }
@@ -1886,7 +1886,7 @@ health() {
         else
             fine "keep.$server"
         fi
-        if [ "$state" = serving ] && ! held "$server" && ! grep -qxE "($(role_tunnels prod | tr ' ' '|')) ready" "$dir/$server"; then
+        if [ "$state" = serving ] && ! held_by_other "$server" && [ -z "$(waiting "$server")" ] && ! grep -qxE "($(role_tunnels prod | tr ' ' '|')) ready" "$dir/$server"; then
             failing "out.$server" "$server serves $(sed -nE 's/^[^#]*#([^ ,]+),.*/\1/p' "$dir/$server.line" 2>/dev/null), free, yet out of prod (fleet join puts it back on prod's commit, else release.sh PROD does; its log says why not)"
         else
             fine "out.$server"
@@ -1950,7 +1950,6 @@ esac
 case "$command" in
     log | rotate) ;;
     *) for server; do
-        [ "$command:$server" != leave:--check ] || continue
         servers | grep -qx "$server" || { echo "$server is not in $CONF." >&2; exit 1; }
     done ;;
 esac

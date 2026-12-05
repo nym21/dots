@@ -408,7 +408,7 @@ sim_fleet leave m6-2 > /dev/null
 mkdir -p "$dots_state/fleet.lock"
 echo $$ > "$dots_state/fleet.lock/pid"
 # (Even out, it is read under the lock: the run holding it may be a join putting it back.)
-check "a leave of a server out of prod while another fleet run holds fleet's lock: 75, not yet" status_is 75 sim_fleet leave m6-2
+check "a leave of a server out of prod while another fleet run holds fleet's lock: 3, busy" status_is 3 sim_fleet leave m6-2
 rm -rf "${dots_state:?}/fleet.lock"
 check "and once that run ends: 0, said" eval 'sim_fleet leave m6-2 && grep -q "m6-2 is out of prod" "$SIM/out"' 
 
