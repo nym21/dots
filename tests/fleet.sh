@@ -139,12 +139,12 @@ check "both entering servers restart on their merged audits before prod moves to
     '[ "$(sort "$SIM/merged" | xargs)" = "m4-2 m6-2" ] &&
      [ "$(grep -n "prod:[^|]*m[46]-2@" "$EVENTS" | head -n 1 | cut -d : -f 1)" -gt \
        "$(grep -n "^m6-2: restart" "$EVENTS" | cut -d : -f 1)" ]'
-check "taking one copy, of the recorder's store (m4-1, the first M4 in prod)" eval \
-    '[ "$(awk "\$2 == \"clone\" { print \$1 }" "$SIM/audits" | xargs)" = m4-1 ]'
+check "each taking its own copy of the recorder's store (m4-1, the first M4 in prod)" eval \
+    '[ "$(awk "\$2 == \"clone\" { print \$1 }" "$SIM/audits" | xargs)" = "m4-1 m4-1" ]'
 check "the recorder moved to m4-2, named before m4-1 left; m6-2 copies it, those out of prod record their own" eval \
-    'records_own m4-2 && [ "$(cat "$SIM/m/m6-2/audit-from")" = http://m4-2:3110 ] &&
+    'records_own m4-2 && [ "$(cat "$SIM/m/m6-2/audit-from")" = http://m4-2.ts.net:3110 ] &&
      records_own m4-1 && records_own m6-1 &&
-     [ "$(grep -n "^m6-2: follow http://m4-2:3110" "$EVENTS" | cut -d : -f 1)" -lt "$(grep -n "^m4-1: set m4-1 |" "$EVENTS" | cut -d : -f 1)" ]'
+     [ "$(grep -n "^m6-2: follow http://m4-2.ts.net:3110" "$EVENTS" | cut -d : -f 1)" -lt "$(grep -n "^m4-1: set m4-1 |" "$EVENTS" | cut -d : -f 1)" ]'
 check "fleet floor prints fleet.conf's floor" eval 'sim_fleet floor && [ "$(cat "$SIM/out")" = 2 ]'
 check "fleet role names the new roles" eval \
     'sim_fleet role && [ "$(sort "$SIM/out" | xargs)" = "m4-1 next m4-2 prod m6-1 next m6-2 prod" ]'
@@ -229,7 +229,7 @@ sim_setup P0 N1
 echo N1 > "$SIM/pin.prod"
 touch "$SIM/m/m4-1/drop-once"
 check "a dropped connection while copying m4-1's audits is tried again, and the flip carries them" eval \
-    'sim_fleet update && sim_final "m4-2 m6-2" P0 && [ "$(grep -cx "m4-1 clone" "$SIM/audits")" = 2 ] &&
+    'sim_fleet update && sim_final "m4-2 m6-2" P0 && [ "$(grep -cx "m4-1 clone" "$SIM/audits")" = 3 ] &&
      ! grep -q "m4-1.*left out" "$SIM/out"'
 # A run cut short once prod's tunnels began to move: the rerun merges nothing again.
 sim_setup P0 N1
@@ -400,7 +400,7 @@ check "a flag change on the pair out of prod restarts it and purges its own host
 # Step 2: all four serve prod, each out only for timed work, back by join.
 sim_four P0
 check "four serve: the recorder m4-1 records, the three others copy it" eval \
-    'records_own m4-1 && for s in m6-1 m4-2 m6-2; do [ "$(cat "$SIM/m/$s/audit-from")" = http://m4-1:3110 ] || exit 1; done'
+    'records_own m4-1 && for s in m6-1 m4-2 m6-2; do [ "$(cat "$SIM/m/$s/audit-from")" = http://m4-1.ts.net:3110 ] || exit 1; done'
 check "four serve, a hold's leave on m6-2: out at once, its own tunnel kept, 0" eval \
     'sim_fleet leave m6-2 && sim_final "m4-1 m6-1 m4-2" P0 && sim_floors && records_own m6-2'
 sim_hold m6-2 bench
@@ -414,7 +414,7 @@ check "fleet role names those out next" eval \
 : > "$EVENTS"
 check "a join after a bench (its store its own), under the bench's hold: seeded from the recorder's, then in prod" eval \
     'FLEET_HOLDER=bench sim_fleet join m6-2 && sim_final "m4-1 m6-1 m6-2" P0 && [ "$(cat "$SIM/merged")" = m6-2 ] &&
-     [ "$(cat "$SIM/m/m6-2/audit")" = "B1 store-m4-1" ] && [ "$(cat "$SIM/m/m6-2/audit-from")" = http://m4-1:3110 ] && sim_floors'
+     [ "$(cat "$SIM/m/m6-2/audit")" = "B1 store-m4-1" ] && [ "$(cat "$SIM/m/m6-2/audit-from")" = http://m4-1.ts.net:3110 ] && sim_floors'
 sim_hold m6-2
 : > "$SIM/m/m4-2/audit"
 : > "$SIM/merged"
@@ -434,12 +434,12 @@ sim_fleet tunnels > /dev/null
 : > "$EVENTS"
 check "the recorder leaving: m4-2 named first, then m4-1 out" eval \
     'sim_fleet leave m4-1 && sim_final "m6-1 m4-2 m6-2" P0 && records_own m4-2 &&
-     [ "$(cat "$SIM/m/m6-1/audit-from")" = http://m4-2:3110 ] &&
+     [ "$(cat "$SIM/m/m6-1/audit-from")" = http://m4-2.ts.net:3110 ] &&
      [ "$(grep -n "^m4-2: follow none" "$EVENTS" | cut -d : -f 1)" -lt "$(grep -n "^m4-1: set m4-1 |" "$EVENTS" | cut -d : -f 1)" ]'
 touch "$SIM/follower"
 check "with bitviewd's copy (the follower), a join needs no seed: it follows, then matches; m4-2 stays the recorder" eval \
     'sim_fleet join m4-1 && [ ! -s "$SIM/merged" ] && sim_final "m4-1 m6-1 m4-2 m6-2" P0 &&
-     [ "$(cat "$SIM/m/m4-1/audit-from")" = http://m4-2:3110 ] && records_own m4-2'
+     [ "$(cat "$SIM/m/m4-1/audit-from")" = http://m4-2.ts.net:3110 ] && records_own m4-2'
 rm "$SIM/follower"
 sim_fleet leave m6-2 > /dev/null
 echo N9 > "$SIM/m/m6-2/installed"
@@ -448,7 +448,7 @@ check "a join of a server on another commit: refused (1), said" eval \
     'status_is 1 sim_fleet join m6-2 && grep -q "not prod.s" "$SIM/out" && ! grep -qx prod "$SIM/m/m6-2/applied"'
 rm "$SIM/m/m4-2/audit-from" "$SIM/m/m6-1/audit-from" "$SIM/m/m6-2/audit-from"
 check "an absent audit-from (a mini set up wrong; bitviewd warns) written by the next run: the recorder's empty, a follower's its URL, one out of prod's empty" eval \
-    'sim_fleet tunnels && records_own m4-2 && [ "$(cat "$SIM/m/m6-1/audit-from")" = http://m4-2:3110 ] && records_own m6-2'
+    'sim_fleet tunnels && records_own m4-2 && [ "$(cat "$SIM/m/m6-1/audit-from")" = http://m4-2.ts.net:3110 ] && records_own m6-2'
 
 # Back as soon as it's done: fleet health's hourly join, gains only.
 dots_state="$SIM/home/Library/Application Support/dots"
@@ -493,8 +493,8 @@ rm -rf "${dots_state:?}/fleet.lock"
 sim_four P0
 touch "$SIM/m/m4-1/unreachable"
 check "a dead recorder (m4-1) is replaced by the hourly join: m4-2 records, the others copy it" eval \
-    'sim_fleet health; records_own m4-2 && [ "$(cat "$SIM/m/m6-1/audit-from")" = http://m4-2:3110 ] &&
-     [ "$(cat "$SIM/m/m6-2/audit-from")" = http://m4-2:3110 ]'
+    'sim_fleet health; records_own m4-2 && [ "$(cat "$SIM/m/m6-1/audit-from")" = http://m4-2.ts.net:3110 ] &&
+     [ "$(cat "$SIM/m/m6-2/audit-from")" = http://m4-2.ts.net:3110 ]'
 sim_four P0
 sim_fleet leave m6-2 > /dev/null
 cp "$SIM/m/m4-1/audit" "$SIM/m/m6-2/audit"
@@ -545,7 +545,7 @@ echo C1 > "$SIM/pin.prod"
 check "the flip brings it back to two: the pair takes prod (synced), m4-1 leaves, m4-2 records" eval \
     '! sim_fleet tunnels && grep -qx prod "$SIM/m/m4-2/applied" && grep -qx prod "$SIM/m/m6-2/applied" &&
      ! grep -qx prod "$SIM/m/m4-1/applied" && records_own m4-2 &&
-     [ "$(cat "$SIM/m/m6-2/audit-from")" = http://m4-2:3110 ]'
+     [ "$(cat "$SIM/m/m6-2/audit-from")" = http://m4-2.ts.net:3110 ]'
 sim_four P0
 sim_fleet leave m4-2 > /dev/null
 sim_install C1 m4-2

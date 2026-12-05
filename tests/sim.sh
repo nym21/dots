@@ -13,7 +13,7 @@ mkdir -p "$FAKES"
 cat > "$FAKES/tailscale" <<'EOF'
 #!/bin/bash
 for d in "$SIM"/m/*; do printf '%s\n' "${d##*/}"; done |
-    jq -Rn '{Peer: [inputs | {key: ., value: {OS: "macOS", DNSName: (. + ".ts.net.")}}] | from_entries}'
+    jq -Rn '{MagicDNSSuffix: "ts.net", Peer: [inputs | {key: ., value: {OS: "macOS", DNSName: (. + ".ts.net.")}}] | from_entries}'
 EOF
 cat > "$FAKES/ssh" <<'EOF'
 #!/bin/bash
@@ -199,7 +199,7 @@ case "$cmd" in
                 # (lag-once: its first answer misses the block it is still copying.)
                 if [ -e "$M/lag-once" ]; then rm "$M/lag-once"; echo lagging; exit 0; fi
                 if [ -e "$SIM/follower" ] && [ -s "$M/audit-from" ]; then
-                    r="$(sed 's|^http://||; s|:3110$||' "$M/audit-from")"
+                    r="$(sed 's|^http://||; s|\..*||' "$M/audit-from")"
                     cat "$SIM/m/$r/audit"
                 else
                     cat "$M/audit"
