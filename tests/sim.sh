@@ -13,7 +13,7 @@ mkdir -p "$FAKES"
 cat > "$FAKES/tailscale" <<'EOF'
 #!/bin/bash
 for d in "$SIM"/m/*; do printf '%s\n' "${d##*/}"; done |
-    jq -Rn '{MagicDNSSuffix: "ts.net", Peer: [inputs | {key: ., value: {OS: "macOS", DNSName: (. + ".ts.net.")}}] | from_entries}'
+    jq -Rn '{Peer: [inputs | {key: ., value: {OS: "macOS", DNSName: (. + ".ts.net.")}}] | from_entries}'
 EOF
 cat > "$FAKES/ssh" <<'EOF'
 #!/bin/bash
@@ -37,8 +37,10 @@ changed() {
     for d in "$SIM"/m/*; do
         [ "$(cat "$d/down")" != 0 ] || grep -qx "${d##*/}" "$d/applied" || echo "$host: ${d##*/}" >> "$SIM/own_lost"
     done
-    n=$(($(cat "$SIM/changes" 2>/dev/null || echo 0) + 1))
-    echo "$n" > "$SIM/changes"
+    # (Numbered by mkdir, which two minis changing at once can't both win.)
+    mkdir -p "$SIM/changes"
+    n=1
+    until mkdir "$SIM/changes/$n" 2> /dev/null; do n=$((n + 1)); done
     if [ "$n" = "${KILL_AT:-}" ] || { [ -n "${KILL_WHEN:-}" ] && [[ "$line" =~ $KILL_WHEN ]]; }; then
         kill -9 -- -"$(cat "$SIM/pgid")"
         exit 255
@@ -78,18 +80,6 @@ case "$cmd" in
         fi
         read -r job < "$M/job" || job=''
         echo "job $job"
-        # (A missing audit-from reads "absent" only to a probe that asks so, as
-        # the real one's cat would.)
-        from=''
-        if [ -e "$M/audit-from" ]; then
-            read -r from < "$M/audit-from" || true
-        else
-            case "$cmd" in *"audit-from 2>/dev/null || printf absent"*) from=absent ;; esac
-        fi
-        echo "from $from"
-        own=''
-        [ ! -e "$M/audit-own" ] || read -r own < "$M/audit-own"
-        echo "own $own"
         tokens='' applied=''
         while read -r t; do tokens="$tokens $t"; done 2> /dev/null < "$M/tokens"
         while read -r t; do applied="$applied $t"; done < "$M/applied"
@@ -137,29 +127,6 @@ case "$cmd" in
                 ;;
             *"ship apply"*) [ -z "$(pending)" ] || restart ;;
             *"ship stop && "*) restart ;;
-            # A restart on the recorder's copy fleet staged (sync_server): the
-            # store on disk as $M/audit holds it, the copy staged, then the
-            # real audits.sh place; bitviewd's open then merges import/*
-            # into the store, a copy's block winning, and deletes none (with
-            # no-take it drops the import unmerged).
-            *"ship stop bitviewd && if "*"audits.sh place; then "*)
-                # (die-once: the run is killed as the seed's restart starts, as a Ctrl+C or a reboot would.)
-                if [ -e "$M/die-once" ]; then rm "$M/die-once"; kill -9 -- -"$(cat "$SIM/pgid")"; exit 255; fi
-                echo "$host" >> "$SIM/merged"
-                ext="$M/ext" store="$M/ext/bitview/mempool/audits"
-                rm -rf "$ext"
-                mkdir -p "$store" "$ext/bitview/mempool/audits-stage/1-copy"
-                cp "$M/audit" "$store/blocks"
-                cp "$SIM/last-clone" "$ext/bitview/mempool/audits-stage/1-copy/blocks"
-                SIM_EXT="$ext" bash "$SIM/place/server/audits.sh" place > /dev/null 2>&1 || echo 1 > "$M/job"
-                if [ -d "$store/import" ]; then
-                    [ -e "$M/no-take" ] || cat "$store"/import/*/blocks "$store/blocks" 2> /dev/null | awk '!seen[$1]++' | sort > "$ext/merged"
-                    mv "$ext/merged" "$store/blocks" 2> /dev/null || :
-                    rm -rf "$store/import"
-                fi
-                cat "$store/blocks" > "$M/audit" 2> /dev/null || : > "$M/audit"
-                restart
-                ;;
         esac
         ;;
     *"job.sh status") get job ;;
@@ -172,45 +139,6 @@ case "$cmd" in
     # (The volume's free space as df -h says it, from $M/free: 800Gi unless set.)
     *"ship status") echo "$(cut -d ' ' -f 1 "$M/mode") v0.1.0#$(get running), $(get free || echo 800Gi) free, dots x$(get keep)" ;;
     *password* | *"sudo -S"*) cat > /dev/null ;;
-    # server/audits.sh, streamed. A mini's store is the token in its audit
-    # file: tail answers it (or, with $SIM/follower, the token of the recorder
-    # its audit-from names, as bitviewd's copy would), a clone notes it, a
-    # place takes the last clone's. A mini with no-merge runs a bitviewd from
-    # before the merge, which fails supported (4) and every check, one with
-    # no-ask can't be asked (2), one with torn fails every check, one with
-    # clone-fails answers but can't clone, one with drop-once drops its first
-    # clone's connection (255), one with no-take keeps its own store.
-    "bash -s -- "*)
-        cat > /dev/null
-        echo "$host ${cmd#bash -s -- }" >> "$SIM/audits"
-        set -- ${cmd#bash -s -- }
-        case "$1" in
-            supported)
-                [ ! -e "$M/no-ask" ] || exit 2
-                [ ! -e "$M/no-merge" ] || exit 4
-                ;;
-            clone)
-                if [ -e "$M/drop-once" ]; then rm "$M/drop-once"; exit 255; fi
-                [ ! -e "$M/clone-fails" ] && cp "$M/audit" "$SIM/last-clone"
-                ;;
-            check) [ ! -e "$M/torn" ] && [ ! -e "$M/no-merge" ] ;;
-            tail)
-                echo "${2:-100}"
-                # (lag-once: its first answer misses the block it is still copying.)
-                if [ -e "$M/lag-once" ]; then rm "$M/lag-once"; echo lagging; exit 0; fi
-                if [ -e "$SIM/follower" ] && [ -s "$M/audit-from" ]; then
-                    r="$(sed 's|^http://||; s|\..*||' "$M/audit-from")"
-                    cat "$SIM/m/$r/audit"
-                else
-                    cat "$M/audit"
-                fi
-                ;;
-            follow)
-                if [ -n "${2:-}" ]; then echo "$2" > "$M/audit-from"; else : > "$M/audit-from"; echo 90 > "$M/audit-own"; fi
-                echo "$host: follow ${2:-none}" >> "$SIM/events"
-                ;;
-        esac
-        ;;
     *) echo "fake ssh: $host: $cmd" >&2; exit 1 ;;
 esac
 EOF
@@ -250,11 +178,9 @@ case "$1 $2" in
 esac
 EOF
 printf '#!/bin/bash\necho %s >&2\n' "'password: \"pw\"'" > "$FAKES/security"
-# rsync of the audit copies: a local destination is made, nothing copied.
-printf '#!/bin/bash\nfor a; do :; done\ncase "$a" in *:*) ;; *) mkdir -p "$a" ;; esac\n' > "$FAKES/rsync"
 printf '#!/bin/bash\n' > "$FAKES/sleep"
 # Nothing reaches a server or Cloudflare: a call to either fails, said.
-for tool in scp curl; do printf '#!/bin/bash\necho "fake %s: $*" >&2\nexit 1\n' "$tool" > "$FAKES/$tool"; done
+for tool in scp curl rsync; do printf '#!/bin/bash\necho "fake %s: $*" >&2\nexit 1\n' "$tool" > "$FAKES/$tool"; done
 chmod +x "$FAKES"/*
 for tool in ssh scp curl cf; do
     [ "$(PATH="$FAKES:$PATH" command -v "$tool")" = "$FAKES/$tool" ] || { echo "the fake $tool is not first on PATH: nothing run"; exit 1; }
@@ -265,17 +191,7 @@ done
 # m4-2 and m6-2 out of it at NEXT; each with its own.
 sim_setup() {
     rm -rf "$SIM"
-    mkdir -p "$SIM/pc" "$SIM/server" "$SIM/home"
-    mkdir -p "$SIM/shared"
-    cp "$REPO/server/audits.sh" "$REPO/server/external.sh" "$SIM/server/"
-    cp "$REPO/shared/path-guard.sh" "$SIM/shared/"
-    # audits.sh place as a mini runs it, on the mini's $SIM_EXT, its bitviewd stopped.
-    mkdir -p "$SIM/place/server" "$SIM/place/shared"
-    cp "$REPO/server/audits.sh" "$SIM/place/server/"
-    cp "$REPO/shared/path-guard.sh" "$SIM/place/shared/"
-    echo 'EXTERNAL_VOLUME="${SIM_EXT:?}"' > "$SIM/place/server/external.sh"
-    printf '#!/bin/bash\nexit 1\n' > "$SIM/place/server/workloads.sh"
-    chmod +x "$SIM/place/server/workloads.sh"
+    mkdir -p "$SIM/pc" "$SIM/home"
     cp "$REPO/pc/fleet" "$REPO/pc/fleet.conf" "$SIM/pc/"
     for name in prod m4-1 m4-2 m6-1 m6-2; do
         echo "$name $(printf '{"t":"id-%s"}' "$name" | base64)"
@@ -289,9 +205,7 @@ sim_setup() {
     : > "$SIM/events"
     : > "$SIM/purges"
     : > "$SIM/fetched"
-    : > "$SIM/audits"
-    : > "$SIM/merged"
-    rm -f "$SIM/changes"
+    rm -rf "${SIM:?}/changes"
 }
 # SERVER in MODE, running VERSION, serving TUNNEL... and its own.
 sim_mini() {
@@ -304,8 +218,6 @@ sim_mini() {
     echo default | tee "$m/cache_installed" > "$m/cache_running"
     echo cf1 | tee "$m/cf_installed" > "$m/cf_running"
     echo 0 | tee "$m/down" > "$m/job"
-    # (Its audit store: a block's audit a line, the block first.)
-    echo "B1 store-$server" > "$m/audit"
     printf '%s\n' "$@" "$server" | tee "$m/tokens" > "$m/applied"
 }
 # Run fleet ARGS... as a process group of its own.
@@ -322,11 +234,6 @@ sim_fleet() {
 sim_floors() {
     awk -F ' [|] ' '{ for (i = 2; i <= NF; i++) { split($i, f, ":"); if (split(f[2], h, " ") < 2) bad = 1 } }
         END { exit bad }' "$SIM/events"
-}
-# Whether SERVER records its own audits: its audit-from there and empty (never
-# removed: bitviewd warns when it is absent).
-records_own() {
-    [ -e "$SIM/m/$1/audit-from" ] && [ ! -s "$SIM/m/$1/audit-from" ]
 }
 # Whether the servers PROD (a list) serve prod at prod's pin, and the others
 # next at NEXT with no tunnel but their own, each serving.
@@ -364,15 +271,13 @@ sim_install() {
     done
 }
 
-# All four at P serving prod, synced to m4-1, the recorder.
+# All four at P serving prod.
 sim_four() {
     local server
     sim_setup "$1" "$1"
     for server in m4-2 m6-2; do printf 'prod\n%s\n' "$server" | tee "$SIM/m/$server/tokens" > "$SIM/m/$server/applied"; done
     sim_fleet tunnels > /dev/null
     : > "$EVENTS"
-    : > "$SIM/audits"
-    : > "$SIM/merged"
 }
 # SERVER held as NAME (none: free), as its lock grants a hold after fleet leave.
 sim_hold() {

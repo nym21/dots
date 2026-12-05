@@ -207,8 +207,8 @@ it ends, and nothing starts it again but `ship start`, an update or a reboot.
 A workload is the child of its loop, `workloads.sh supervise NAME`, which holds
 a lock on `~/.config/dots/running/NAME.loop` while it lives and records there
 its pid and the child's; `workloads.sh pid NAME` is the one answer to whether
-it runs, for status, the tunnels, audits and install alike, so a process of the
-same name started otherwise (a seat's own `bitviewd`) counts for nothing.
+it runs, for status, the tunnels and install alike, so a process of the same
+name started otherwise (a seat's own `bitviewd`) counts for nothing.
 
 A workload that fails is not restarted, since a crash is to be looked at: its
 exit is logged in `~/Library/Logs/dots/crashes.log`, with the end of its output
@@ -249,14 +249,9 @@ its mode. It also passes `--publicurl` with the mini's own address,
 `https://SERVER.bitview.space`, which `fleet update` writes to
 `~/.config/dots/public-url` when the mini has its own tunnel. Clients then
 stay on the server that answered, even when they reach it through a shared
-hostname. It passes `--auditfrom ~/.config/dots/audit-from`, the file naming
-the recorder whose block audits it copies (empty: it records its own), which
-`fleet` writes. Bitview listens on the mini alone, so `server/install.sh` also
-serves its port to the tailnet (`tailscale serve`), where followers reach the
-recorder. Each of `--siteurl` and `--auditfrom` goes only to a build
-whose `--help` has it, so an older one (a release's keep, swapped back) still
-starts; for that reason neither belongs in the config file, which such a build
-refuses whole.
+hostname. `--siteurl` goes only to a build whose `--help` has it, so an older
+one (a release's keep, swapped back) still starts; for that reason it does not
+belong in the config file, which such a build refuses whole.
 
 Bitcoin Core keeps its data in `/Volumes/External/bitcoin`. Its launcher passes
 no arguments, so put lasting options in `/Volumes/External/bitcoin/bitcoin.conf`,
