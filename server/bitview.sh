@@ -44,7 +44,8 @@ site_url=https://bitview.space
 # ~/.bitview/config.toml either, which such a build refuses whole.
 # TEMPORARY: delete this once every build a mini may run, a crates.io release
 # included, has --siteurl (the MCP server, 2026-11).
-case "$(bitviewd --help)" in *--siteurl*) ;; *) site_url='' ;; esac
+help="$(bitviewd --help)"
+case "$help" in *--siteurl*) ;; *) site_url='' ;; esac
 
 RUST_BACKTRACE=1 LOG=debug exec bitviewd \
     --bitcoindir "$EXTERNAL_VOLUME/bitcoin" \
