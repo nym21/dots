@@ -181,12 +181,11 @@ Every server serves prod while it serves, at the tip, the commit `prod`
 names, with no job of fleet's running there, no hold on it, and nobody
 waiting for it unless prod's floor needs it (see [Holds](#holds)); the others
 serve only their own tunnels. A server leaves prod only for timed work
-(`fleet leave`, which a take of its lock runs first) or a release's install,
-and comes back with `fleet join`, which the
-lock's release starts at once and `fleet health` also runs hourly: it only
-puts servers back, never takes one out or flips. The lock's gate asks
-`fleet leave --check`, which only reads whether the server still holds a
-shared tunnel. `FLEET_FLOOR` lowers prod's floor for one run (a rollback with a
+(`fleet leave`, which its lock's gate runs at the grant, for all of the
+taker's servers at once) or a release's install, and comes back with
+`fleet join`, which the lock's release starts at once and `fleet health` also
+runs hourly: it only puts servers back, never takes one out or flips.
+`FLEET_FLOOR` lowers prod's floor for one run (a rollback with a
 server dead, which brain's release.sh names). No server builds Bitview, as a build beside a serving Bitview
 stalls it for a minute (memory, not CPU, so `nice` does not help): a release
 builds it on the workstation, once for each CPU, its code byte for byte a
@@ -258,9 +257,10 @@ span below its floor.
 Timed work on a server, a benchmark or a profile, holds its lock in brain,
 `~/Developer/brain/bin/SERVER-lock`, or `next-m4-lock` and `next-m6-lock`,
 which take the last server of that CPU out of prod, else the last of that
-CPU. A take first takes the server out of prod (`fleet leave`, which waits
-while prod needs it for its floor); the lock's gate then refuses a grant on a
-server back in prod. Every `fleet` command that changes a server (`update`,
+CPU. A server leaves prod only when its lock grants it: the lock's gate runs
+`fleet leave` at the front of the line, for every server the taker takes
+together (`LOCK_SET`, all or none), and while prod needs one for its floor
+the grant waits, its place kept; until then the server serves prod. Every `fleet` command that changes a server (`update`,
 `restart`, `reboot`, `shutdown`, `tunnels`) takes its lock, as `fleet-auto`,
 before it updates it, restarts it or gives it prod, and keeps it until the run
 ends, or until a server it restarted serves again, so no timed work starts on
@@ -268,8 +268,10 @@ a server fleet is changing. A run waits a second for it, then stops with
 status 4, naming the holder. `--force` goes on over a hold, as when the holder
 runs fleet on its own server (`fleet reboot --force m6-2` before a bench).
 `fleet update` leaves a held server alone, and a held server never takes
-prod; one someone waits for takes it only when prod's floor needs it, and its
-waiter is then refused at its grant and loses its place. A release holds its
+prod; one someone waits for, who may have it now, takes it only when prod's
+floor needs it, its waiter's grant then waiting. One whose waiter can't have
+all its servers yet (the lock's status says `not yet`) serves prod meanwhile,
+and leaves with the rest at the grant. A release holds its
 servers from their install to their join and names its hold in
 `FLEET_HOLDER`: fleet changes those servers and
 gives them prod as if the holds were its own, and keeps them. fleet's own hold

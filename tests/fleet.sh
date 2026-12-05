@@ -461,19 +461,23 @@ check "prod moved to a commit one server runs: nothing moves, never two versions
     'status_is 5 sim_fleet update && grep -qx prod "$SIM/m/m4-1/applied" && ! grep -qx prod "$SIM/m/m4-2/applied" &&
      sim_one_version && grep -q "which 1 server(s) run" "$SIM/out"'
 
-# The lock's gate asks only whether a server holds a shared tunnel (fleet leave --check), changing nothing: fleet role
-# answers next for a server someone waits in line for, though it still serves prod.
+# The lock's grant takes a taker's servers out of prod together (fleet leave SERVER...): all or none.
 sim_four P0
-mkdir -p "$SIM/home/Developer/brain/bin"
-printf '#!/bin/bash\n[ "$1" != status ] || printf "free\\nin line: mini-disks\\n"\n' > "$SIM/home/Developer/brain/bin/m6-1-lock"
-chmod +x "$SIM/home/Developer/brain/bin/m6-1-lock"
-check "fleet leave --check of a prod server someone waits for: 1, said, nothing changed" eval \
-    'status_is 1 sim_fleet leave --check m6-1 && grep -q "m6-1 holds prod, so it serves prod" "$SIM/out" && sim_final "m4-1 m6-1 m4-2 m6-2" P0'
-rm "$SIM/home/Developer/brain/bin/m6-1-lock"
+check "a leave of two, four serving: both out, 0" eval 'sim_fleet leave m4-2 m6-2 && sim_final "m4-1 m6-1" P0 && sim_floors'
+sim_four P0
+sim_fleet leave m6-1 > /dev/null
+check "a leave of two, three serving: 75, neither leaves" eval \
+    'status_is 75 sim_fleet leave m4-2 m6-2 && sim_final "m4-1 m4-2 m6-2" P0 && grep -q "below its floor of 2" "$SIM/out"'
+# A taker of several servers the lock says is not yet (it can't have them all) leaves its server serving prod.
+sim_four P0
 sim_fleet leave m6-2 > /dev/null
-check "of a server out of prod: 0" sim_fleet leave --check m6-2
-touch "$SIM/m/m4-2/unreachable"
-check "of one that does not answer: 2 (unknown)" status_is 2 sim_fleet leave --check m4-2
+mkdir -p "$SIM/home/Developer/brain/bin"
+printf '#!/bin/bash\n[ "$1" != status ] || printf "free\\nin line: release-1\\nnot yet: release-1 (waits for m4-2)\\n"\n' \
+    > "$SIM/home/Developer/brain/bin/m6-2-lock"
+chmod +x "$SIM/home/Developer/brain/bin/m6-2-lock"
+check "a server whose waiter is not yet: fleet join puts it back in prod" eval \
+    'sim_fleet join && grep -qx prod "$SIM/m/m6-2/applied"'
+rm "$SIM/home/Developer/brain/bin/m6-2-lock"
 
 # A rollback with a server dead: two out would leave prod on one, under its floor, unless the caller lowers it.
 sim_four P0

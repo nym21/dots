@@ -16,11 +16,10 @@ set -euo pipefail
 #   fleet status [SERVER...]   one line per server, its role, and what differs from fleet.conf
 #   fleet role [SERVER]        each server's role now, or SERVER's: prod, or next
 #                              (out of prod: held, installing, or on another commit)
-#   fleet leave SERVER         take SERVER out of prod's tunnels, only while the
-#                              floor stays at prod's commit without it; exit 75
-#                              when it would not, so a hold on it waits in line
-#   fleet leave --check SERVER whether SERVER is out of prod's tunnels, changing
-#                              nothing: 0 out, 1 holding one (said), else unknown
+#   fleet leave SERVER...      take SERVER... out of prod's tunnels, all or none,
+#                              only while the floor stays at prod's commit without
+#                              them; exit 75 when it would not, so the lock's grant
+#                              waits, its place kept
 #   fleet join [SERVER...]     put back in prod every server that may serve it
 #                              (at prod's commit, free), taking none out;
 #                              SERVER... must end in prod (fleet health runs it
@@ -115,7 +114,7 @@ cf() {
 }
 
 usage() {
-    echo "Usage: fleet init | status | update | restart | reboot | shutdown [--force] [SERVER...] | leave [--check] SERVER | join [SERVER...] | floor | purge [SERVER...] | role [SERVER] | tunnels [--force] | rotate TUNNEL... | log [SINCE] | health" >&2
+    echo "Usage: fleet init | status | update | restart | reboot | shutdown [--force] [SERVER...] | leave SERVER... | join [SERVER...] | floor | purge [SERVER...] | role [SERVER] | tunnels [--force] | rotate TUNNEL... | log [SINCE] | health" >&2
     exit 1
 }
 
@@ -352,14 +351,14 @@ current() {
 
 # Whether a job of fleet's runs on SERVER, and whether brain's lock for timed
 # work there is held, or waited for, by another than fleet, from the last
-# probe and the lock: a server someone waits for stays out of prod, as its
-# take left it (a join would only hand the waiter a refusal at its grant),
-# unless prod's floor needs it (assign).
+# probe and the lock: a server someone waits for, who may have it now, stays
+# out of prod, as its grant takes it out (the lock's gate, fleet leave), unless
+# prod's floor needs it (assign).
 busy() {
     grep -qx 'job ' "$work/live.$1"
 }
 held() {
-    held_by_other "$1" || [ -n "$(waiting "$1")" ]
+    held_by_other "$1" || [ -n "$(waiting "$1" all)" ]
 }
 held_by_other() {
     local by
@@ -370,10 +369,15 @@ held_by_other() {
 holder() {
     [ ! -x "$LOCKS/$1-lock" ] || "$LOCKS/$1-lock" status | awk 'NR == 1 && $1 == "held:" { print $2 }'
 }
-# Who waits in that lock's line but fleet (fleet-auto, FLEET_HOLDER), a name a line.
+# Who waits in that lock's line but fleet (fleet-auto, FLEET_HOLDER), a name a
+# line, up to the first the lock says is not yet granted (a taker of several
+# servers that can't have them all yet): the server serves prod meanwhile, and
+# that taker's grant takes it out. With all, every one.
 waiting() {
-    [ ! -x "$LOCKS/$1-lock" ] || "$LOCKS/$1-lock" status |
-        awk -v me="${FLEET_HOLDER:-}" '$1 == "in" && $2 == "line:" { for (i = 3; i <= NF; i++) if ($i != "none" && $i != "fleet-auto" && $i != me) print $i }'
+    [ ! -x "$LOCKS/$1-lock" ] || "$LOCKS/$1-lock" status | awk -v me="${FLEET_HOLDER:-}" -v all="${2:-}" '
+        $1 == "in" && $2 == "line:" { for (i = 3; i <= NF; i++) line[++n] = $i }
+        $1 == "not" && $2 == "yet:" && all == "" { blocked[$3] }
+        END { for (i = 1; i <= n && !(line[i] in blocked); i++) if (line[i] != "fleet-auto" && line[i] != me) print line[i] }'
 }
 
 # What SERVER does now: serving; catching up, its tunnels serving, Bitview
@@ -404,8 +408,8 @@ qualifies() {
 # Each server's role this run, into $work/conf as entries() reads it, from the
 # last probe and prod's pin: prod for every server that qualifies and nobody
 # waits for when at least prod's floor do, else for every server that
-# qualifies when that makes the floor (a waiter is refused at its grant and
-# loses its place: prod's floor comes first), else for those holding prod's
+# qualifies when that makes the floor (its waiter's grant then waits, its place
+# kept: prod's floor comes first), else for those holding prod's
 # tunnel ready, which keep it until enough serve the pin (a flip waits for
 # two); next for the others. Nothing is kept between runs, so an interrupted
 # flip, a rollback (prod's branch moved back) and a prod server gone are all
@@ -1383,37 +1387,40 @@ retunnel() {
     announce_pages
 }
 
-# Take SERVER out of prod's tunnels, keeping its own: only while each keeps
-# its floor at prod's commit without it, else status 75, nothing changed, as
-# when another fleet run holds the lock, so a take waiting on it tries again.
-# A server already out says so first, without the lock, whatever runs. brain's
-# SERVER-lock runs this before a take, and CHECK (--check) alone at its gate,
-# just before a grant: whether SERVER's token file names a tunnel but its own,
-# read there and nothing changed (1, said, when it does; 2 when it does not
-# answer).
+# Take SERVER... out of prod's tunnels, each keeping its own, all or none: only
+# while each tunnel keeps its floor at prod's commit without them all, else
+# status 75, nothing changed, as when another fleet run holds the lock, so the
+# grant waiting on it asks again. Servers already out say so first, without
+# the lock, whatever runs. brain's SERVER-lock runs this at its gate, just
+# before a grant, for the taker's whole set.
 leave_prod() {
-    local server="$1" check="${2:-}" shared tunnel
-    shared="$(on "$server" "$TUNNELS_SH state" | sed -n 's/^tokens //p')" ||
-        { echo "$server did not answer, so what it holds is unknown." >&2; exit 2; }
-    shared="$(minus "$shared" "$server" | xargs)"
-    [ -n "$shared" ] || { echo "$server is out of prod."; return 0; }
-    [ -z "$check" ] || { echo "$server holds $shared, so it serves prod." >&2; exit 1; }
+    local server shared tunnel leaving=''
+    for server; do
+        shared="$(on "$server" "$TUNNELS_SH state" | sed -n 's/^tokens //p')" ||
+            { echo "$server did not answer, so what it holds is unknown." >&2; exit 2; }
+        if [ -n "$(minus "$shared" "$server")" ]; then leaving="$leaving $server"; else echo "$server is out of prod."; fi
+    done
+    [ -n "$leaving" ] || return 0
     lock 75
     cf_logged_in
     work="$(mktemp -d)"
     trap 'rm -rf "$work" "$LOCK"' EXIT
     roles
-    answered "$server" || { echo "$server did not answer, so what it holds is unknown." >&2; exit 1; }
-    shared="$(minus "$(tokens "$server")" "$server" | xargs)"
-    [ -n "$shared" ] || { echo "$server is out of prod."; return 0; }
-    for tunnel in $shared; do
-        keeps_floor "$tunnel" "$server" || exit 75
+    for server in $leaving; do
+        answered "$server" || { echo "$server did not answer, so what it holds is unknown." >&2; exit 1; }
     done
-    # shellcheck disable=SC2046
-    give "$server" $(minus "$(tokens "$server")" "$shared")
+    for tunnel in $(for server in $leaving; do minus "$(tokens "$server")" "$server"; done | sort -u); do
+        # shellcheck disable=SC2086
+        keeps_floor "$tunnel" $leaving || exit 75
+    done
+    for server in $leaving; do
+        shared="$(minus "$(tokens "$server")" "$server" | xargs)"
+        # shellcheck disable=SC2046
+        [ -z "$shared" ] || give "$server" $(minus "$(tokens "$server")" "$shared")
+    done
     probe
     purge_changed
-    echo "$(utc) $server: out of prod"
+    for server in $leaving; do echo "$(utc) $server: out of prod"; done
 }
 
 # Put back in prod every server that may serve it (at prod's commit, at the
@@ -1422,8 +1429,8 @@ leave_prod() {
 # SERVER it is fleet health's, hourly, and puts back what it can. Each SERVER is
 # waited for first (up to $ready_timeout while it starts or catches up), then must end in
 # prod, else it fails saying why: on another commit, held by another than
-# FLEET_HOLDER, or busy. One someone waits for stays out, said, as their take
-# left it, unless prod's floor needs it (assign).
+# FLEET_HOLDER, or busy. One someone waits for, who may have it now, stays
+# out, said, as their grant takes it out, unless prod's floor needs it (assign).
 join_prod() {
     local server pin out=''
     # (Before the lock, which another run may need meanwhile.)
@@ -1987,11 +1994,8 @@ case "$command" in
         update "$@"
         ;;
     leave)
-        case "$#:${1:-}" in
-            1:*) leave_prod "$1" ;;
-            2:--check) leave_prod "$2" check ;;
-            *) usage ;;
-        esac
+        [ "$#" -gt 0 ] || usage
+        leave_prod "$@"
         ;;
     join) join_prod "$@" ;;
     floor)
