@@ -407,9 +407,10 @@ sim_four P0
 sim_fleet leave m6-2 > /dev/null
 mkdir -p "$dots_state/fleet.lock"
 echo $$ > "$dots_state/fleet.lock/pid"
-check "a leave of a server out of prod while another fleet run holds fleet's lock: 0 at once, said" eval \
-    'sim_fleet leave m6-2 && grep -q "m6-2 is out of prod" "$SIM/out"'
+# (Even out, it is read under the lock: the run holding it may be a join putting it back.)
+check "a leave of a server out of prod while another fleet run holds fleet's lock: 75, not yet" status_is 75 sim_fleet leave m6-2
 rm -rf "${dots_state:?}/fleet.lock"
+check "and once that run ends: 0, said" eval 'sim_fleet leave m6-2 && grep -q "m6-2 is out of prod" "$SIM/out"' 
 
 # Each server's keep, as its ship status line ends (brain's install-mini.sh), judged by fleet status and health against
 # prod's previous, recorded at the flip, and a quarter of the volume's free space.
