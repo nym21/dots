@@ -25,7 +25,8 @@ set -euo pipefail
 #                          "none" for one it has not: what fleet compares
 #                          between a server and the recorder
 #   audits.sh follow [URL] ~/.config/dots/audit-from, by an atomic rename:
-#                          URL, the recorder whose audits bitviewd copies;
+#                          URL, the recorder whose audits bitviewd copies,
+#                          written only once it answers from here;
 #                          none, empty: this server records its own from now
 #                          on, the tip's height noted in ~/.config/dots/audit-own
 #                          (fleet compares from there when it joins again).
@@ -126,6 +127,9 @@ case "$#:${1:-}" in
             mv -f "$own.new" "$own"
         else
             case "$2" in http://*) ;; *) echo "not a base URL: $2" >&2; exit 1 ;; esac
+            # bitviewd only warns, a block at a time, when it can't reach it.
+            curl -fs -m 10 -o /dev/null "$2/api/blocks/tip/height" ||
+                { echo "$2 does not answer from here: audit-from is left as it was" >&2; exit 1; }
             printf '%s\n' "$2" > "$from.new"
             mv -f "$from.new" "$from"
         fi

@@ -251,7 +251,9 @@ its mode. It also passes `--publicurl` with the mini's own address,
 stay on the server that answered, even when they reach it through a shared
 hostname. It passes `--auditfrom ~/.config/dots/audit-from`, the file naming
 the recorder whose block audits it copies (empty: it records its own), which
-`fleet` writes. Each of `--siteurl` and `--auditfrom` goes only to a build
+`fleet` writes. Bitview listens on the mini alone, so `server/install.sh` also
+serves its port to the tailnet (`tailscale serve`), where followers reach the
+recorder. Each of `--siteurl` and `--auditfrom` goes only to a build
 whose `--help` has it, so an older one (a release's keep, swapped back) still
 starts; for that reason neither belongs in the config file, which such a build
 refuses whole.

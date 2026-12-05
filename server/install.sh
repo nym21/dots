@@ -121,6 +121,11 @@ if [ "$step" = pending ]; then
     exit 0
 fi
 
+# Bitview listens on this mini alone; the tailnet reaches it too, as a follower
+# copies the recorder's block audits there (fleet's name_recorder). tailscaled
+# keeps this across restarts.
+/opt/homebrew/bin/tailscale serve --bg --tcp=3110 tcp://127.0.0.1:3110 >/dev/null
+
 # The Rex server comes back at boot on its own, the workloads with this daemon.
 # It is only installed, for the next boot: loading it now would start them
 # twice at once. Done before any restart, so nothing is stopped while sudo asks.

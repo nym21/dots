@@ -594,12 +594,18 @@ converge() {
 # byte (sync_server). Each join and fleet health's hourly one names the
 # recorder again, so a dead one is replaced within the hour.
 
+# Where a follower copies SERVER's audits from (server/install.sh serves
+# Bitview to the tailnet), by its full name: the servers resolve no short one.
+audit_url() {
+    echo "http://$1.$(tailscale status --json | jq -r .MagicDNSSuffix):3110"
+}
+
 # The recorder among SERVER...: the one most of them copy now, so it stays
 # the recorder until it leaves (a server back from a bench takes nothing
 # back); else the first M4 in fleet.conf's order, else the first of them.
 recorder_of() {
     local server first='' now
-    now="$(for server; do sed -n 's|^from http://\(.*\):3110$|\1|p' "$work/live.$server"; done |
+    now="$(for server; do sed -n 's|^from http://\([^.]*\)\..*|\1|p' "$work/live.$server"; done |
         sort | uniq -c | sort -rn | awk 'NR == 1 { print $2 }')"
     [ -z "$now" ] || case " $* " in *" $now "*) echo "$now"; return ;; esac
     for server in $(servers); do
@@ -632,16 +638,17 @@ recorder() {
 # emptied, each only where it differs (an absent file differs). So a recorder leaving has its successor
 # named before it goes.
 name_recorder() {
-    local tunnel members rec server want changed=''
+    local tunnel members rec url server want changed=''
     tunnel="$(role_tunnels prod | cut -d ' ' -f 1)"
     members="$(minus "$(both "$(wanted "$tunnel" | xargs)" "$(in_state "$tunnel" ready | xargs)")" "$*" | xargs)"
     # shellcheck disable=SC2086
     rec="$(recorder_of $members)"
     [ -n "$rec" ] || return 0
+    url="$(audit_url "$rec")"
     for server in $(servers); do
         answered "$server" || continue
         want=''
-        [ "$server" = "$rec" ] || case " $members " in *" $server "*) want="http://$rec:3110" ;; esac
+        [ "$server" = "$rec" ] || case " $members " in *" $server "*) want="$url" ;; esac
         [ "$(sed -n 's/^from //p' "$work/live.$server")" != "$want" ] || continue
         # shellcheck disable=SC2086
         if audits "$server" follow $want; then
@@ -666,7 +673,8 @@ name_recorder() {
 # again: a retry is one clone and a restart of a server that is out of prod,
 # and fleet health's out alarm says when it keeps failing.
 sync_server() {
-    local server="$1" rec="$2" tail height since range status
+    local server="$1" rec="$2" url tail height since range status
+    url="$(audit_url "$rec")"
     tail="$(audits "$rec" tail)" || { echo "$rec, the recorder, did not give its last audits; $server stays out of prod." >&2; return 1; }
     height="$(head -n 1 <<< "$tail")"
     range="$height"
@@ -676,7 +684,7 @@ sync_server() {
         # shellcheck disable=SC2086
         tail="$(audits "$rec" tail $range)" || { echo "$rec, the recorder, did not give its audits since $since; $server stays out of prod." >&2; return 1; }
     fi
-    [ "$(sed -n 's/^from //p' "$work/live.$server")" = "http://$rec:3110" ] || audits "$server" follow "http://$rec:3110" ||
+    [ "$(sed -n 's/^from //p' "$work/live.$server")" = "$url" ] || audits "$server" follow "$url" ||
         { echo "$server: could not have it copy $rec's audits; it stays out of prod." >&2; return 1; }
     ! holds_audits "$server" "$range" "$tail" || return 0
     status=0
@@ -694,12 +702,12 @@ sync_server() {
             ;;
     esac
     echo "== Audits: $server takes $rec's store"
-    if [ ! -d "$work/audits/1-$rec" ]; then
-        guard_path "$work" "$work/audits"
-        rm -rf "$work/audits"
-        mkdir -p "$work/audits"
-        fetch_audits "$rec" "$work/audits/1-$rec"
-    fi
+    # (A clone of its own: one taken for an earlier server lacks the blocks
+    # since, and a restart copies only the tip's.)
+    guard_path "$work" "$work/audits"
+    rm -rf "$work/audits"
+    mkdir -p "$work/audits"
+    fetch_audits "$rec" "$work/audits/1-$rec"
     stage_audits "$server"
     restart_audits "$server"
     holds_audits "$server" "$range" "$tail" && return 0
