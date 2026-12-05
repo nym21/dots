@@ -178,10 +178,11 @@ retired: Cloudflare sends it to bitview.space with a 301 that keeps the path
 and query.
 
 Every server serves prod while it serves, at the tip, the commit `prod`
-names, with no job of fleet's running there and no hold on it or waiting for
-it (see [Holds](#holds)); the others serve only their own tunnels. A server
-leaves prod only for timed work (`fleet leave`, which a take of its lock runs
-first) or a release's install, and comes back with `fleet join`, which the
+names, with no job of fleet's running there, no hold on it, and nobody
+waiting for it unless prod's floor needs it (see [Holds](#holds)); the others
+serve only their own tunnels. A server leaves prod only for timed work
+(`fleet leave`, which a take of its lock runs first) or a release's install,
+and comes back with `fleet join`, which the
 lock's release starts at once and `fleet health` also runs hourly: it only
 puts servers back, never takes one out or flips. The lock's gate asks
 `fleet leave --check`, which only reads whether the server still holds a
@@ -276,9 +277,11 @@ ends, or until a server it restarted serves again, so no timed work starts on
 a server fleet is changing. A run waits a second for it, then stops with
 status 4, naming the holder. `--force` goes on over a hold, as when the holder
 runs fleet on its own server (`fleet reboot --force m6-2` before a bench).
-`fleet update` leaves a held server alone, and a server held or waited for
-never takes prod. A release holds its servers from their install to their
-join and names its hold in `FLEET_HOLDER`: fleet changes those servers and
+`fleet update` leaves a held server alone, and a held server never takes
+prod; one someone waits for takes it only when prod's floor needs it, and its
+waiter is then refused at its grant and loses its place. A release holds its
+servers from their install to their join and names its hold in
+`FLEET_HOLDER`: fleet changes those servers and
 gives them prod as if the holds were its own, and keeps them. fleet's own hold
 on a server it restarted ends once it serves. Nothing in `fleet.conf` changes
 for a hold.

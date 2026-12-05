@@ -47,7 +47,8 @@ set -euo pipefail
 #
 # Membership is per server (assign): every server that serves the commit
 # prod's branch names, with no hold on it and no job of fleet's running there,
-# serves prod; the others (next) serve only their own tunnel, for timed work
+# serves prod (one someone waits for only while prod's floor needs it); the
+# others (next) serve only their own tunnel, for timed work
 # and releases' installs. No server builds Bitview: a release builds it on the
 # workstation for each CPU and installs it two servers at a time (brain's
 # fleet-build/release.sh), as a build beside a serving Bitview stalls it
@@ -364,7 +365,8 @@ current() {
 # Whether a job of fleet's runs on SERVER, and whether brain's lock for timed
 # work there is held, or waited for, by another than fleet, from the last
 # probe and the lock: a server someone waits for stays out of prod, as its
-# take left it (a join would only hand the waiter a refusal at its grant).
+# take left it (a join would only hand the waiter a refusal at its grant),
+# unless prod's floor needs it (assign).
 busy() {
     grep -qx 'job ' "$work/live.$1"
 }
@@ -405,25 +407,31 @@ look() {
 }
 
 # Whether SERVER serves prod's pin, at the tip, with no job of fleet's and no
-# hold on it, from the last probe: what prod asks of a server.
+# hold on it, from the last probe: what prod asks of a server. One someone
+# waits for qualifies too, and assign gives it prod only to make the floor.
 qualifies() {
-    up "$1" && at_pin "$1" "$(cat "$work/pin.prod")" && ! busy "$1" && ! held "$1"
+    up "$1" && at_pin "$1" "$(cat "$work/pin.prod")" && ! busy "$1" && ! held_by_other "$1"
 }
 
 # Each server's role this run, into $work/conf as entries() reads it, from the
-# last probe and prod's pin: prod for every server that qualifies when at
-# least prod's floor do, else for those holding prod's tunnel ready, which
-# keep it until enough serve the pin (a flip waits for two); next for the
-# others. Nothing is kept between runs, so an interrupted flip, a rollback
-# (prod's branch moved back) and a prod server gone are all read from the
-# servers; converge then moves the tunnels, keeping the floor.
+# last probe and prod's pin: prod for every server that qualifies and nobody
+# waits for when at least prod's floor do, else for every server that
+# qualifies when that makes the floor (a waiter is refused at its grant and
+# loses its place: prod's floor comes first), else for those holding prod's
+# tunnel ready, which keep it until enough serve the pin (a flip waits for
+# two); next for the others. Nothing is kept between runs, so an interrupted
+# flip, a rollback (prod's branch moved back) and a prod server gone are all
+# read from the servers; converge then moves the tunnels, keeping the floor.
 assign() {
-    local server role tunnel members=''
+    local server role tunnel need members='' waited=''
     tunnel="$(role_tunnels prod | cut -d ' ' -f 1)"
+    need="$(floor "$tunnel")"
     for server in $(servers); do
-        ! qualifies "$server" || members="$members $server"
+        qualifies "$server" || continue
+        if [ -n "$(waiting "$server")" ]; then waited="$waited $server"; else members="$members $server"; fi
     done
-    [ "$(wc -w <<< "$members")" -ge "$(floor "$tunnel")" ] || members="$(in_state "$tunnel" ready | xargs)"
+    [ "$(wc -w <<< "$members")" -ge "$need" ] || members="$members $waited"
+    [ "$(wc -w <<< "$members")" -ge "$need" ] || members="$(in_state "$tunnel" ready | xargs)"
     for server in $(servers); do
         role=next
         case " $members " in *" $server "*) role=prod ;; esac
@@ -1655,14 +1663,14 @@ leave_prod() {
 }
 
 # Put back in prod every server that may serve it (at prod's commit, at the
-# tip, free and waited for by no one, no job of fleet's): a converge that only
-# gains, each first taking the recorder's audits (sync_server). Nobody leaves
-# and nothing flips (gain_only), as that is fleet tunnels' or a release's. With
-# no SERVER it is fleet health's, hourly, and puts back what it can. Each
-# SERVER is waited for first (up to $ready_timeout while it starts or catches
-# up), then must end in prod, else it fails saying why: on another commit,
-# held by another than FLEET_HOLDER, or busy. One someone waits for stays out,
-# said, as their take left it.
+# tip, free, no job of fleet's): a converge that only gains, each first taking
+# the recorder's audits (sync_server). Nobody leaves and nothing flips
+# (gain_only), as that is fleet tunnels' or a release's. With no SERVER it is
+# fleet health's, hourly, and puts back what it can. Each SERVER is waited for
+# first (up to $ready_timeout while it starts or catches up), then must end in
+# prod, else it fails saying why: on another commit, held by another than
+# FLEET_HOLDER, or busy. One someone waits for stays out, said, as their take
+# left it, unless prod's floor needs it (assign).
 join_prod() {
     local server pin out=''
     # (Before the lock, which another run may need meanwhile.)
