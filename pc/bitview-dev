@@ -40,8 +40,10 @@
 #   bitview-dev             hourly (com.local.bitview-dev): finishes the check in
 #                           progress, then checks next's tip if it has no verdict
 #   bitview-dev now         checks next's tip now, ahead of a check in progress
+#                           (a release build's check is finished first)
 #   bitview-dev check SHA   checks that commit now, the same way, and waits for
-#                           its verdict
+#                           its verdict (a release build's check is finished
+#                           first, unless SHA's format differs or --release)
 #   bitview-dev check SHA --release
 #                           the same on a release build, continued from the
 #                           running server's height: the debug server is stopped
@@ -59,7 +61,9 @@
 # A new indexer format makes the server rebuild ~/.bitview from genesis: in
 # debug the check over the whole chain (a day or more), so a release build
 # takes that one (its release-pass says H = 0). check SHA --release does the
-# same in the middle of a debug rebuild, from its height.
+# same in the middle of a debug rebuild, from its height. A debug build never
+# cuts such a release rebuild short: a check that would replace it waits for
+# its verdict first (a rebuild takes hours in release, a day or more in debug).
 #
 # State                          Event                    Result
 # commit has pass or fail        check or run             that verdict, nothing built
@@ -69,6 +73,18 @@
 # running commit has none        run                      waits for its verdict, then next's tip;
 #                                                         replaced or no verdict: stops there
 # running commit has none        now, check SHA           SHA replaces it; its watch ends (exit 2)
+#   (a debug build)
+# running commit has none, its   now, check SHA, run      waits (watch) for that verdict, then goes on:
+#   release build runs, SHA's                             now and the run resolve next's tip after the
+#   debug build would replace it                          wait, check SHA checks SHA; no lock is held
+#                                                         while waiting
+# the wait ends with no verdict  now, check SHA, run      once: not waited for again, the debug build
+#   (exit 2: replaced, another                            replaces whatever runs (nothing it waited for
+#   binary, no record of its H)                           is left to finish); an error (exit 4: stalled,
+#                                                         server not loaded) ends the run, nothing built
+# check SHA --release, or SHA's  any                      replaces it at once: --release continues from
+#   format differs from the                               the same height, a format change rebuilds
+#   installed build's                                     from genesis anyway
 # SHA installed and running      check SHA, no verdict    watched from now, no restart
 # next moved past SHA            check SHA                SHA itself is built and run
 # shared checkout dirty, other   any                      no effect: a build reads only the commit
@@ -328,6 +344,15 @@ start() (
     kind=debug genesis=
     ! rebuilds "$1" || genesis=1
     [ "$want" != release ] && [ -z "$genesis" ] || kind=release
+    # A debug build waits for the release run that would be replaced: the caller
+    # watches it, without this lock, then asks again (5).
+    if [ "$kind" = debug ] && [ -n "$checking" ] && [ "$checking" != "$waited" ]; then
+        verdict_of "$checking"
+        if [ -z "$v" ] && [ "$exe" = "bitviewd-$(short "$checking")-release" ]; then
+            say "$s waits for the check of $(short "$checking"), a release build"
+            exit 5
+        fi
+    fi
     say "building $s as $kind"
     build "$1" "$kind" || exit 0
     # (Height 0: a rebuild from genesis, which no debug check covered. Else as
@@ -421,17 +446,28 @@ watch() {
     done
 }
 
-# Starts commit $1's check (see start), then waits for its verdict. Exit as the
-# header's: 0 for a pass or a release-pass, 1 for a fail.
+# Starts the check of commit $1 (next's tip when empty, resolved again after a
+# wait, so the newest is checked), see start, then waits for its verdict. A
+# start that asks to wait (5) has the check in progress watched first, once for
+# each commit: one that ends with no verdict is not waited for again. Exit as
+# the header's: 0 for a pass or a release-pass, 1 for a fail.
 check() {
-    start "$1" || return
-    verdict_of "$1"
+    while :; do
+        target=${1:-$(next)}
+        rc=0
+        start "$target" || rc=$?
+        [ "$rc" = 5 ] || break
+        read -r waited _ <"$state" || continue
+        watch "$waited" || :
+    done
+    [ "$rc" = 0 ] || return "$rc"
+    verdict_of "$target"
     case $v in
         pass | release-pass) return 0 ;;
         fail) return 1 ;;
     esac
-    watch "$1" || return
-    verdict_of "$1"
+    watch "$target" || return
+    verdict_of "$target"
     case $v in
         pass | release-pass) return 0 ;;
         fail) return 1 ;;
@@ -441,10 +477,10 @@ check() {
 
 next() { full refs/heads/next || fail "mono has no next branch"; }
 
-want=
+want='' waited=''
 case "$#:${1:-}:${3:-}" in
-    0::) watch ""; check "$(next)" ;;
-    1:now:) check "$(next)" ;;
+    0::) watch ""; check "" ;;
+    1:now:) check "" ;;
     2:check:) sha=$(full "$2") || fail "commit $2 is not in mono"; check "$sha" ;;
     3:check:--release) sha=$(full "$2") || fail "commit $2 is not in mono"; want=release; check "$sha" ;;
     2:verdict:) sha=$(full "$2") || fail "commit $2 is not in mono"; verdict_of "$sha"; [ -z "$v" ] || echo "$v" ;;
