@@ -10,7 +10,7 @@ set -eu
 mono=${MONO:-$HOME/Developer/mono}
 paths='crates Cargo.toml Cargo.lock rust-toolchain.toml .cargo'
 # Crates bitviewd doesn't build (cargo tree -p bitviewd -e normal,build, 12-02).
-unserved='bitview_bindgen bitview_cli bitview_client bitview_devtools bitviewd_bench bitviewd_latency blk mmpl'
+unserved='bitview_bindgen bitview_cli bitview_client bitview_devtools bitviewd_bench bitviewd_latency bitviewd_sync blk mmpl'
 unserved_re=$(printf '%s' "$unserved" | tr ' ' '|')
 
 fail() { echo "rust-key: $*" >&2; exit 1; }
