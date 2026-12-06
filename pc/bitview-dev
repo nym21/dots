@@ -3,42 +3,67 @@
 # behind the invariants release builds leave out (hash identity among them).
 # Each commit it runs gets a verdict in a record a release reads
 # (~/Library/Application Support/bitviewd/checked.tsv, one tab-separated line a
-# verdict: UTC time, full commit, pass|fail|held, what was measured or why, and
-# the commit's Rust key; match the third field exactly). A verdict holds for
-# every commit of the same Rust (the key: pc/rust-key's, the one definition
-# release.sh's gate uses too), so a merge that adds only pages, or a release's
-# version bump, is checked already:
-#   pass  its own server, running that build, indexed a block past the height
-#         that same process first answered with, up to bitcoind's tip, with no
-#         panic and no crash since it started;
-#   fail  rustc rejects its code, its server panicked, or it crashed again
-#         and again while bitcoind answered; a fail is final, whatever follows;
-#   held  its indexer format is older than the installed build's, whose newer
-#         data it would rebuild: it was not run. Said again on each check, and
-#         never final: once the installed format is no newer, it runs.
+# verdict: UTC time, full commit, pass|release-pass|fail|held, what was measured
+# or why, and the commit's Rust key; match the third field exactly). A verdict
+# holds for every commit of the same Rust (the key: pc/rust-key's, the one
+# definition release.sh's gate uses too), so a merge that adds only pages, or a
+# release's version bump, is checked already:
+#   pass          its own server, running that build, indexed a block past the
+#                 height that same process first answered with, up to
+#                 bitcoind's tip, with no panic and no crash since it started;
+#   release-pass  the same on a release build, which leaves out the checks a
+#                 debug build makes, so never an ordinary pass. Its text begins
+#                 "release build from block H to bitcoind's tip, no panic, no
+#                 crash", H being the height the release build took over at (0
+#                 after a rebuild from genesis); the debug checks covered the
+#                 blocks 0..H. A pass beats it;
+#   fail          rustc rejects its code, its server panicked, or it crashed
+#                 again and again while bitcoind answered; a fail is final,
+#                 whatever follows, and beats a release-pass written before or
+#                 after it;
+#   held          its indexer format is older than the installed build's, whose
+#                 newer data it would rebuild: it was not run. Said again on
+#                 each check, and never final: once the installed format is no
+#                 newer, it runs.
 # A commit with no line is not checked yet.
 #
-# The build is bitview-bin's of that exact commit (--profile regtest: dev's
-# settings), made in its slot trees and cached by commit, so the shared
-# checkout's branch and edits don't matter. The server serves the site embedded
-# in it, the commit's; uncommitted pages are seen through a preview server.
+# The build is bitview-bin's of that exact commit, made in its slot trees and
+# cached by commit, so the shared checkout's branch and edits don't matter. It
+# is --profile regtest (dev's settings, installed as bitviewd-<sha7>-debug) for
+# a short run, and --profile release (bitviewd-<sha7>-release) when the
+# commit's indexer format differs from the installed build's, since the rebuild
+# from genesis that follows is the long case (the owner, 12-06: a sound change
+# with a long rebuild runs --release, a short one the dev build, which compiles
+# faster). The server serves the site embedded in it, the commit's;
+# uncommitted pages are seen through a preview server.
 #
 #   bitview-dev             hourly (com.local.bitview-dev): finishes the check in
 #                           progress, then checks next's tip if it has no verdict
 #   bitview-dev now         checks next's tip now, ahead of a check in progress
 #   bitview-dev check SHA   checks that commit now, the same way, and waits for
 #                           its verdict
-#   bitview-dev verdict SHA prints its recorded verdict (pass, fail or nothing),
-#                           starting nothing
-# Exit: 0 pass, 1 fail, 3 held, 2 replaced by another check before a verdict,
-# 4 no verdict: an error said last (the build failed for another reason than
-# its code, the server is not loaded, it made no progress for STALL).
+#   bitview-dev check SHA --release
+#                           the same on a release build, continued from the
+#                           running server's height: the debug server is stopped
+#                           with SIGTERM, the release build started on the same
+#                           ~/.bitview (never from genesis), and the check ends
+#                           in release-pass
+#   bitview-dev verdict SHA prints its recorded verdict (pass, release-pass,
+#                           fail or nothing), starting nothing; --text adds
+#                           nothing but the text of the line that decided it
+# Exit: 0 pass or release-pass, 1 fail, 3 held, 2 replaced by another check
+# before a verdict, 4 no verdict: an error said last (the build failed for
+# another reason than its code, the server is not loaded, it made no progress
+# for STALL).
 #
-# A new indexer format makes the server rebuild ~/.bitview from genesis, which in
-# debug is the check over the whole chain (a day or more before its pass).
+# A new indexer format makes the server rebuild ~/.bitview from genesis: in
+# debug the check over the whole chain (a day or more), so a release build
+# takes that one (its release-pass says H = 0). check SHA --release does the
+# same in the middle of a debug rebuild, from its height.
 #
 # State                          Event                    Result
 # commit has pass or fail        check or run             that verdict, nothing built
+# commit has only release-pass   check or run             that verdict, nothing built
 # a commit of the same Rust has   check or run             that verdict, nothing built
 #   pass or fail
 # running commit has none        run                      waits for its verdict, then next's tip;
@@ -49,6 +74,31 @@
 # shared checkout dirty, other   any                      no effect: a build reads only the commit
 #   branch or mid-rebase
 # SHA's format older             any                      held (exit 3), the old server runs on
+# SHA's format differs from      check or run             a release build, from genesis (H = 0)
+#   the installed build's
+# SHA's format is the installed  check or run             the debug build
+#   build's
+# check SHA --release, its       check                    its height H is recorded, then the debug
+#   debug build running                                   server stops (SIGTERM, never -9) and the
+#                                                         release build starts on the same ~/.bitview;
+#                                                         the watch ends in release-pass from H
+# SHA's release build runs,      run (hourly), check SHA  never swapped for a debug build: watched,
+#   checked or not                                        no restart
+# release build killed or        check SHA --release, run H was recorded before the stop: the check
+#   server stopped in the                                 resumes with the same H, no new stop.
+#   middle of the continue                                Killed before the stop: the debug check
+#                                                         goes on, and --release swaps it again
+# its release build runs, no     watch                    exit 2, no verdict: nothing says where it
+#   record of its H                                       began (a run found with no state records
+#                                                         the height it is at, "from now")
+# a later commit, release-pass   check or run             its own check: same format, so a debug
+#   before it, other Rust, same                           build replaces the release one (SIGTERM,
+#   format                                                same data), pass from the tip
+# a later commit, release-pass   check or run             that verdict, nothing built
+#   before it, same Rust
+# fail on the same Rust, found   verdict, check, watch    fail: it beats a release-pass written
+#   later (a debug check of                               before it, and one still being watched
+#   the same Rust, by hand)                               ends in it
 # another check installs         any                      waits for its lock
 # two watchers of one commit     verdict                  one line: the second finds it written
 # cargo queue busy               any                      waits in line (bitview-bin queues)
@@ -59,7 +109,7 @@
 # killed mid-build or mid-copy   next run                 builds again (no verdict was written)
 # killed after the restart       next run                 the check's watch resumes
 # server answers first           watch                    its indexed height is the check's start
-# server runs another binary     watch                    exit 2, no verdict
+# server runs another binary     watch                    exit 2, no verdict (SHA's debug or release is its own)
 # server panics                  watch                    fail; launchd restarts it on the same build
 # server restarted (any cause)   watch                    the new process's first answer is the start
 # server crashes CRASHES times   watch, bitcoind answers  fail, even while it is down between restarts
@@ -82,6 +132,9 @@ record=$dir/checked.tsv
 # launchd's run count then, and the indexed height of the server's first answer
 # with the pid that gave it.
 state=$dir/.checking
+# The release run in progress: its commit and the height H it took over at,
+# written before the debug server stops, read by the watch of its commit.
+began=$dir/.release
 errors=$HOME/Library/Logs/bitviewd.log
 logs=$HOME/.bitview/logs
 api=http://127.0.0.1:3110
@@ -96,31 +149,37 @@ short() { printf '%.7s' "$1"; }
 
 key() { MONO=$mono "$rust_key" "$1"; }
 
-# Commit $1's verdict into v (its Rust key into k), from its own lines and
-# those of its Rust: fail if any says so, else pass if one does. Held is not
-# kept: each check says it again. Not a subshell, so a key it cannot read stops
-# the run instead of reading as no verdict.
+# Commit $1's verdict into v and its text into t (its Rust key into k), from its
+# own lines and those of its Rust: fail if any says so, else pass if one does,
+# else release-pass. Held is not kept: each check says it again. Not a
+# subshell, so a key it cannot read stops the run instead of reading as no
+# verdict.
 verdict_of() {
     k=$(key "$1") || fail "cannot read the Rust of $1"
-    v=
-    [ ! -f "$record" ] ||
-        v=$(awk -F '\t' -v c="$1" -v k="$k" '$2 == c || (k != "" && $5 == k) { if ($3 == "fail") f = 1; if ($3 == "pass") p = 1 }
-            END { if (f) print "fail"; else if (p) print "pass" }' "$record")
+    v='' t=''
+    [ ! -f "$record" ] || IFS=$(printf '\t') read -r v t <<EOF || :
+$(awk -F '\t' -v c="$1" -v k="$k" '
+    $2 == c || (k != "" && $5 == k) { if (!($3 in text)) text[$3] = $4 }
+    END { n = split("fail pass release-pass", order, " ")
+          for (i = 1; i <= n; i++) if (order[i] in text) { print order[i] "\t" text[order[i]]; exit } }' "$record")
+EOF
 }
 
-# Writes commit $1's verdict $2 unless a final one is there (two watchers).
+# Writes commit $1's verdict $2 (text $3) unless a final one is there (two
+# watchers): a pass or a fail is final, a release-pass gives way to both.
 verdict() (
     mkdir -p "$dir"
     exec 8>>"$record.lock"
     lockf 8
     verdict_of "$1"
-    [ "$2" = held ] || [ -z "$v" ] || exit 0
+    case $2:$v in held:* | *: | fail:release-pass | pass:release-pass) ;; *) exit 0 ;; esac
     printf '%s\t%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$1" "$2" "$3" "$k" >>"$record"
     say "$2 $(short "$1"): $3"
 )
 
+# The commit of the installed build, debug or release.
 installed() {
-    [ -x "$link" ] && readlink "$link" | sed -n 's/^bitviewd-\(.*\)-debug$/\1/p'
+    [ -x "$link" ] && readlink "$link" | sed -En 's/^bitviewd-(.*)-(debug|release)$/\1/p'
 }
 
 pid_of() { launchctl print "$job" 2>/dev/null | awk '$1 == "pid" { print $3; exit }'; }
@@ -146,13 +205,26 @@ older() {
     verdict "$1" held "indexer format $to is older than the $from of the installed $old"
 }
 
-# Builds commit $1 (or takes bitview-bin's cached build) and installs it.
-# Returns 1 with a fail written when its code does not compile.
+# Whether commit $1 has another indexer format than the installed build: the
+# server then rebuilds ~/.bitview from genesis. (Older is held before this.)
+rebuilds() {
+    old=$(installed) || return 1
+    [ -n "$old" ] || return 1
+    from=$(format "$old") && to=$(format "$1") && [ -n "$from" ] && [ -n "$to" ] ||
+        fail "cannot compare the indexer formats of $old and $1"
+    [ "$to" != "$from" ]
+}
+
+# Builds commit $1 as $2 (debug: --profile regtest, dev's settings; release) or
+# takes bitview-bin's cached build, and installs it. Returns 1 with a fail
+# written when its code does not compile.
 build() {
-    sha=$1 name=bitviewd-$(short "$1")-debug
+    sha=$1 kind=$2 name=bitviewd-$(short "$1")-$2
+    profile=regtest
+    [ "$kind" != release ] || profile=release
     started=$(date +%s)
     # (Children get no lock descriptor: one left running would hold the lock.)
-    if ! built=$("$bin" "$sha" --profile regtest 2>"$dir/.build.log" 9>&-); then
+    if ! built=$("$bin" "$sha" --profile "$profile" 2>"$dir/.build.log" 9>&-); then
         cat "$dir/.build.log" >&2
         # The code's fault only with rustc's own diagnostic beside cargo's
         # "could not compile", which also follows an OOM kill, a full disk or a
@@ -170,7 +242,7 @@ build() {
     mv -f "$dir/.staged" "$dir/$name"
     { ln -sfn "$name" "$dir/.link" && mv -f "$dir/.link" "$link"; } || fail "cannot install $name"
     # Only the build running and the one before it are kept.
-    for old in "$dir"/bitviewd-*-debug; do
+    for old in "$dir"/bitviewd-*-debug "$dir"/bitviewd-*-release; do
         case "${old##*/}" in "$name" | "$previous") ;; *) rm -f "$old" ;; esac
     done
     say "installed $name, built in $(($(date +%s) - started)) s"
@@ -183,11 +255,32 @@ begin() {
         mv -f "$state.new" "$state"
 }
 
+# The height of the last block Bitview logged as indexed (it logs every 100th),
+# from the newest day's log that has one.
+logged_height() {
+    set --
+    for file in "$logs"/*.txt; do set -- "$file" "$@"; done # (newest first)
+    for file in "$@"; do
+        [ -f "$file" ] || continue
+        height=$(grep -E '^.{19} - (info|debug) +Indexing block [0-9]+' "$file" | tail -n 1 | sed -E 's/.*Indexing block ([0-9]+).*/\1/')
+        [ -z "$height" ] || { printf '%s' "$height"; return; }
+    done
+    fail "no indexed block in $logs: cannot tell where a release build would take over"
+}
+
+# Records that commit $1's release run begins at height $2.
+began_at() { printf '%s %s\n' "$1" "$2" >"$began.new" && mv -f "$began.new" "$began"; }
+# The height commit $1's release run began at, or nothing.
+began_of() { [ -f "$began" ] && read -r sha height <"$began" && [ "$sha" = "$1" ] && printf '%s' "$height"; }
+
 # Starts the installed build of commit $1 on the loaded server. SIGTERM lets the
 # old one finish its writes, however long that takes (the plist's ExitTimeOut).
+# A release build's start height H ($2, 0 after a rebuild from genesis) is
+# recorded first, so a run killed anywhere after it still knows it.
 restart() {
     sha=$1
     launchctl print "$job" >/dev/null 2>&1 || { rm -f "$state"; fail "the server is not loaded: $(short "$sha") installed, not started"; }
+    [ -z "${2:-}" ] || began_at "$sha" "$2" || fail "cannot record where the release build of $(short "$sha") takes over"
     pid=$(pid_of)
     if [ -n "$pid" ]; then
         say "restarting the server onto $(readlink "$link")"
@@ -204,7 +297,10 @@ restart() {
 }
 
 # Builds, installs and starts commit $1 under one lock, unless it has a
-# verdict, is held, or runs already; the lock ends with the subshell.
+# verdict, is held, or runs already; the lock ends with the subshell. A release
+# build when the commit's format differs from the installed build's, or when
+# --release asked for it (want): that one swaps a debug run of the commit, and
+# nothing else swaps a release run.
 start() (
     verdict_of "$1"
     [ -z "$v" ] || exit 0
@@ -214,17 +310,33 @@ start() (
     verdict_of "$1"
     [ -z "$v" ] || exit 0
     ! older "$1" || exit 3
-    checking=
-    [ ! -f "$state" ] || read -r checking _ <"$state"
-    [ "$checking" != "$1" ] || exit 0
-    if [ "$(installed)" = "$(short "$1")" ] && [ "$(running)" = "bitviewd-$(short "$1")-debug" ]; then
-        say "$(short "$1") runs already: checked from now"
-        begin "$1" "$(($(runs_of) - 1))"
-        exit 0
+    s=$(short "$1")
+    exe=$(running)
+    swap=
+    [ "$want" != release ] || [ "$exe" = "bitviewd-$s-release" ] || swap=1
+    if [ -z "$swap" ]; then
+        checking=
+        [ ! -f "$state" ] || read -r checking _ <"$state"
+        [ "$checking" != "$1" ] || exit 0
+        if [ "$(installed)" = "$s" ] && { [ "$exe" = "bitviewd-$s-debug" ] || [ "$exe" = "bitviewd-$s-release" ]; }; then
+            say "$s runs already: checked from now"
+            [ "$exe" != "bitviewd-$s-release" ] || [ "$(began_of "$1")" ] || began_at "$1" "$(logged_height)"
+            begin "$1" "$(($(runs_of) - 1))"
+            exit 0
+        fi
     fi
-    say "building $(short "$1")"
-    build "$1" || exit 0
-    restart "$1"
+    kind=debug genesis=
+    ! rebuilds "$1" || genesis=1
+    [ "$want" != release ] && [ -z "$genesis" ] || kind=release
+    say "building $s as $kind"
+    build "$1" "$kind" || exit 0
+    # (Height 0: a rebuild from genesis, which no debug check covered. Else as
+    # late as can be, after a build that can take long.)
+    takeover=
+    if [ "$kind" = release ]; then
+        if [ -n "$genesis" ]; then takeover=0; else takeover=$(logged_height); fi
+    fi
+    restart "$1" "$takeover"
 )
 
 field() { printf '%s' "$2" | sed -n "s/.*\"$1\":\([0-9]*\).*/\1/p"; }
@@ -251,7 +363,7 @@ watch() {
     save() { printf '%s %s %s %s %s %s\n' "$sha" "$since" "$offset" "$runs0" "$h0" "$pid0" >"$state.new" && mv -f "$state.new" "$state"; }
     # (An older bitview-dev's state has no run count: counted from now.)
     [ -n "$runs0" ] || { runs0=$(($(runs_of) - 1)) h0='' pid0=''; save; }
-    name=bitviewd-$(short "$sha")-debug
+    debug=bitviewd-$(short "$sha")-debug release=bitviewd-$(short "$sha")-release
     say "watching $(short "$sha") since $(date -r "$since" '+%Y-%m-%d %H:%M:%S')${h0:+, first at height $h0}"
     last=$since seen=
     while :; do
@@ -260,7 +372,7 @@ watch() {
         [ -z "$v" ] || return 0
         launchctl print "$job" >/dev/null 2>&1 || fail "the server is not loaded: no verdict for $(short "$sha")"
         exe=$(running)
-        [ -z "$exe" ] || [ "$exe" = "$name" ] || { say "the server runs $exe, not $name: no verdict for $(short "$sha")"; return 2; }
+        [ -z "$exe" ] || [ "$exe" = "$debug" ] || [ "$exe" = "$release" ] || { say "the server runs $exe, not $debug or $release: no verdict for $(short "$sha")"; return 2; }
         # (Before the server is looked at: one that dies within seconds is down
         # at almost every look.)
         panic=$(tail -c +"$((offset + 1))" "$errors" 2>/dev/null | grep -m 1 'panicked' || true)
@@ -288,7 +400,15 @@ watch() {
                     save
                     say "$(short "$sha") answers first at height $h0 (pid $pid), $(($(date +%s) - since)) s after its start"
                 elif [ "$indexed" -gt "$h0" ] && [ "$indexed" = "$tip" ]; then
-                    verdict "$sha" pass "indexed block $indexed itself (pid $pid first answered at $h0, $(($(date +%s) - since)) s after its start)"
+                    measured="indexed block $indexed itself (pid $pid first answered at $h0, $(($(date +%s) - since)) s after its start)"
+                    if [ "$exe" = "$release" ]; then
+                        takeover=$(began_of "$sha") || { say "$release runs with no record of where it took over: no verdict for $(short "$sha")"; return 2; }
+                        covered="the debug checks covered blocks 0..$takeover"
+                        [ "$takeover" != 0 ] || covered="no debug check covered it"
+                        verdict "$sha" release-pass "release build from block $takeover to bitcoind's tip, no panic, no crash; $covered; $measured"
+                    else
+                        verdict "$sha" pass "$measured"
+                    fi
                     return 0
                 fi
                 [ "$indexed" = "$seen" ] || { seen=$indexed; last=$(date +%s); }
@@ -301,17 +421,19 @@ watch() {
     done
 }
 
+# Starts commit $1's check (see start), then waits for its verdict. Exit as the
+# header's: 0 for a pass or a release-pass, 1 for a fail.
 check() {
     start "$1" || return
     verdict_of "$1"
     case $v in
-        pass) return 0 ;;
+        pass | release-pass) return 0 ;;
         fail) return 1 ;;
     esac
     watch "$1" || return
     verdict_of "$1"
     case $v in
-        pass) return 0 ;;
+        pass | release-pass) return 0 ;;
         fail) return 1 ;;
     esac
     return 4
@@ -319,10 +441,13 @@ check() {
 
 next() { full refs/heads/next || fail "mono has no next branch"; }
 
-case "$#:${1:-}" in
-    0:) watch ""; check "$(next)" ;;
-    1:now) check "$(next)" ;;
-    2:check) sha=$(full "$2") || fail "commit $2 is not in mono"; check "$sha" ;;
-    2:verdict) sha=$(full "$2") || fail "commit $2 is not in mono"; verdict_of "$sha"; [ -z "$v" ] || echo "$v" ;;
-    *) fail "usage: bitview-dev [now | check SHA | verdict SHA]" ;;
+want=
+case "$#:${1:-}:${3:-}" in
+    0::) watch ""; check "$(next)" ;;
+    1:now:) check "$(next)" ;;
+    2:check:) sha=$(full "$2") || fail "commit $2 is not in mono"; check "$sha" ;;
+    3:check:--release) sha=$(full "$2") || fail "commit $2 is not in mono"; want=release; check "$sha" ;;
+    2:verdict:) sha=$(full "$2") || fail "commit $2 is not in mono"; verdict_of "$sha"; [ -z "$v" ] || echo "$v" ;;
+    3:verdict:--text) sha=$(full "$2") || fail "commit $2 is not in mono"; verdict_of "$sha"; [ -z "$v" ] || echo "$t" ;;
+    *) fail "usage: bitview-dev [now | check SHA [--release] | verdict SHA [--text]]" ;;
 esac
