@@ -135,9 +135,7 @@ case "$cmd" in
         sed -E "s/.*echo (.*) > ~\/\.config\/dots\/public-url'/\1/" <<< "$cmd" > "$M/public-url"
         ;;
     "git -C ~/Developer/dots pull -q --ff-only" | "tail -n +"* | *"tailscale.sh --check" | "rm -f ~/.config/dots/password") ;;
-    # (Its keep, as server/status.sh ends the line, from $M/keep.)
-    # (The volume's free space as df -h says it, from $M/free: 800Gi unless set.)
-    *"ship status") echo "$(cut -d ' ' -f 1 "$M/mode") v0.1.0#$(get running), $(get free || echo 800Gi) free, dots x$(get keep)" ;;
+    *"ship status") echo "$(cut -d ' ' -f 1 "$M/mode") v0.1.0#$(get running), dots x" ;;
     *password* | *"sudo -S"*) cat > /dev/null ;;
     *) echo "fake ssh: $host: $cmd" >&2; exit 1 ;;
 esac

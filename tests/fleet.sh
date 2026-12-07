@@ -128,8 +128,6 @@ sim_fleet tunnels
 : > "$EVENTS"
 echo N1 > "$SIM/pin.prod"
 check "prod's branch moved to what the pair out of prod runs flips" eval 'sim_fleet update && sim_final "m4-2 m6-2" P0'
-check "fleet records prod's commit and its previous at the flip" \
-    eval '[ "$(cat "$SIM/home/Library/Application Support/dots/prod")" = "N1 P0" ]'
 check "the pair that left prod keeping its version, the way back" eval '[ "$(cat "$SIM/m/m4-1/running")" = P0 ]'
 check "and the floors kept throughout" sim_floors
 check "prod's cache purged once, after the flip" eval \
@@ -220,8 +218,7 @@ touch "$SIM/m/m6-2/unreachable"
 check "a next server that does not answer keeps its pair off prod, and the run fails" eval \
     '! sim_fleet update && grep -qx prod "$SIM/m/m4-1/applied" && grep -qx prod "$SIM/m/m6-1/applied" &&
      ! grep -qx prod "$SIM/m/m4-2/applied" && sim_floors'
-# What brain's fleet-build/release.sh reads of fleet status (status_now, not_ready):
-# it exits 0 with a server unreachable, each given server on its own line as
+# fleet status exits 0 with a server unreachable, each given server on its own line as
 # "SERVER ROLE LINE", the one that does not answer with "unreachable" third.
 check "fleet status of next exits 0, a line each, the unreachable one said third" eval \
     'sim_fleet status m4-2 m6-2 && [ "$(awk "\$1 ~ /^m[46]-2$/ { print \$1, \$2, \$3 }" "$SIM/out" | grep unreachable)" = "m6-2 next unreachable" ] &&
@@ -251,20 +248,9 @@ check "fleet update leaves it alone, taking no hold, saying so" eval \
 check "while the holder's own run, with --force, updates it" eval \
     'sim_fleet update --force m6-2 && fetched_on m6-2 && [ ! -e "$SIM/takes" ]'
 
-# A release's own hold on a next server, named in FLEET_HOLDER.
-sim_setup P0 N1
-echo N1 > "$SIM/pin.prod"
-mkdir -p "$SIM/home/Developer/brain/bin"
-printf '#!/bin/bash\ncase "$1" in status) echo "held: release-1 since 2026-11-23T09:08:14Z (9 min)" ;; take) echo "$2" >> "$SIM/takes"; exit 75 ;; esac\n' \
-    > "$SIM/home/Developer/brain/bin/m6-2-lock"
-chmod +x "$SIM/home/Developer/brain/bin/m6-2-lock"
-check "a hold named in FLEET_HOLDER is fleet's own: its pair takes prod, the lock not taken" eval \
-    'FLEET_HOLDER=release-1 sim_fleet update && grep -qx prod "$SIM/m/m6-2/applied" && [ ! -e "$SIM/takes" ] && sim_final "m4-2 m6-2" P0 && sim_floors'
-
 # The pair out of prod restarts at once, each let go once it serves: m6-2 re-indexes
 # three times as long, and the locks log their takes and releases as events.
 # (sleep does nothing here: m4-2's polls outlast the start of m6-2's job.)
-# (HOLDER: a hold each lock starts with.)
 sim_locks() {
     sim_setup P0 N0
     sim_install N1 m4-2 m6-2
@@ -283,7 +269,6 @@ sim_locks() {
             "$server" "$server" > "$SIM/home/Developer/brain/bin/$server-lock"
         chmod +x "$SIM/home/Developer/brain/bin/$server-lock"
     done
-    [ -z "${1:-}" ] || for server in m4-2 m6-2; do echo "$1" > "$SIM/lock-$server"; done
 }
 sim_locks
 line() { grep -n "$1" "$EVENTS" | head -1 | cut -d : -f 1; }
@@ -293,10 +278,6 @@ check "both next servers restart before either serves again" eval \
 check "m4-2, serving first, is let go before m6-2 serves; both let go once" eval \
     '[ "$(line "^m4-2: hold of fleet-auto ends")" -lt "$(line "^m6-2: serving again")" ] &&
      [ "$(grep -c "hold of fleet-auto ends" "$EVENTS")" = 2 ] && [ ! -s "$SIM/lock-m4-2" ] && [ ! -s "$SIM/lock-m6-2" ]'
-sim_locks release-1
-check "a release's holds stay through its restarts" eval \
-    'FLEET_HOLDER=release-1 sim_fleet update && sim_final "m4-1 m6-1" N1 && ! grep -q "hold of" "$EVENTS" &&
-     [ "$(cat "$SIM/lock-m4-2")" = release-1 ] && [ "$(cat "$SIM/lock-m6-2")" = release-1 ]'
 rm -f "$SIM/home/Developer/brain/bin/"m[46]-2-lock
 
 # Prod never restarts.
@@ -364,20 +345,15 @@ check "a leave of a server out of prod: 0, nothing changed" eval 'sim_fleet leav
 check "fleet role names those out next" eval \
     'sim_fleet role && [ "$(sort "$SIM/out" | xargs)" = "m4-1 prod m4-2 next m6-1 prod m6-2 next" ]'
 : > "$EVENTS"
-check "a join after a bench, under the bench's hold: in prod" eval \
-    'FLEET_HOLDER=bench sim_fleet join m6-2 && sim_final "m4-1 m6-1 m6-2" P0 && sim_floors'
-sim_hold m6-2
-check "and one under another's: in prod" eval 'FLEET_HOLDER=seat sim_fleet join m4-2 && sim_final "m4-1 m6-1 m4-2 m6-2" P0'
-check "a join of a server held by another: refused (1), said" eval \
-    'sim_fleet leave m6-2 && sim_hold m6-2 bench && status_is 1 sim_fleet join m6-2 && grep -q "held (bench)" "$SIM/out"'
+sim_hold m4-2
+check "a join puts back the one whose hold ended, not one held" eval 'sim_fleet join && sim_final "m4-1 m6-1 m4-2" P0 && sim_floors'
 sim_hold m4-2
 sim_hold m6-2
 sim_fleet tunnels > /dev/null
 sim_fleet leave m6-2 > /dev/null
 echo N9 > "$SIM/m/m6-2/installed"
 echo N9 > "$SIM/m/m6-2/running"
-check "a join of a server on another commit: refused (1), said" eval \
-    'status_is 1 sim_fleet join m6-2 && grep -q "not prod.s" "$SIM/out" && ! grep -qx prod "$SIM/m/m6-2/applied"'
+check "nor one on another commit" eval 'sim_fleet join && ! grep -qx prod "$SIM/m/m6-2/applied"'
 
 # Back as soon as it's done: fleet health's hourly join, gains only.
 dots_state="$SIM/home/Library/Application Support/dots"
@@ -392,7 +368,7 @@ sim_install C1 m4-2 m6-2
 for server in m4-2 m6-2; do echo C1 > "$SIM/m/$server/running"; done
 echo C1 > "$SIM/pin.prod"
 : > "$EVENTS"
-check "fleet join with none named takes nobody out and makes no flip that is due: prod stays on P0, never mixed" eval \
+check "fleet join takes nobody out and makes no flip that is due: prod stays on P0, never mixed" eval \
     'sim_fleet join && grep -qx prod "$SIM/m/m4-1/applied" && grep -qx prod "$SIM/m/m6-1/applied" &&
      ! grep -qx prod "$SIM/m/m4-2/applied" && sim_one_version'
 sim_four P0
@@ -400,9 +376,7 @@ sim_fleet leave m6-2 > /dev/null
 mkdir -p "$SIM/home/Developer/brain/bin"
 printf '#!/bin/bash\n[ "$1" != status ] || printf "free\\nin line: seat\\n"\n' > "$SIM/home/Developer/brain/bin/m6-2-lock"
 chmod +x "$SIM/home/Developer/brain/bin/m6-2-lock"
-check "a server someone waits for stays out: fleet join m6-2 says who, 0; the hourly join leaves it too" eval \
-    'sim_fleet join m6-2 && grep -q "seat waits for it" "$SIM/out" && ! grep -qx prod "$SIM/m/m6-2/applied" &&
-     sim_fleet join && ! grep -qx prod "$SIM/m/m6-2/applied"'
+check "a server someone waits for stays out" eval 'sim_fleet join && ! grep -qx prod "$SIM/m/m6-2/applied"'
 sim_four P0
 sim_fleet leave m6-2 > /dev/null
 mkdir -p "$dots_state/fleet.lock"
@@ -412,28 +386,7 @@ check "a leave of a server out of prod while another fleet run holds fleet's loc
 rm -rf "${dots_state:?}/fleet.lock"
 check "and once that run ends: 0, said" eval 'sim_fleet leave m6-2 && grep -q "m6-2 is out of prod" "$SIM/out"' 
 
-# One off, a release one server at a time: the two commits serve together while FLEET_BESIDE names them.
-sim_four P0
-: > "$SIM/m/m4-1/unreachable"
-echo 1 > "$SIM/m/m4-1/down"
-on_new() { # SERVER FLEET_COMMAND...: out of prod, installed, back
-    local server="$1"
-    shift
-    sim_fleet leave "$server" && sim_install P1 "$server" && echo P1 > "$SIM/m/$server/running" && echo P1 > "$SIM/pin.prod" && sim_fleet "$@"
-}
 in_prod() { [ "$(tail -n 1 "$EVENTS" | sed 's/.*prod: //')" = "$1" ] && sim_floors; }
-export FLEET_BESIDE='P0 P1'
-check "one off: the first on the new commit joins the two on the old" eval 'on_new m6-2 tunnels && in_prod "m4-2@P0 m6-1@P0 m6-2@P1"'
-unset FLEET_BESIDE
-check "without FLEET_BESIDE nothing moves: no leave (75), join or flip" eval \
-    'status_is 75 sim_fleet leave m4-2 && sim_fleet join && sim_fleet tunnels && in_prod "m4-2@P0 m6-1@P0 m6-2@P1"'
-export FLEET_BESIDE='P0 P1'
-check "with it the second goes the same way, two serving throughout" eval 'on_new m4-2 tunnels && in_prod "m4-2@P1 m6-1@P0 m6-2@P1"'
-unset FLEET_BESIDE
-: > "$SIM/purges"
-check "then the last, without it; prod's cache is purged as the old commit leaves" eval \
-    'sim_fleet leave m6-1 && [ -s "$SIM/purges" ] && on_new m6-1 join m6-1 && in_prod "m4-2@P1 m6-1@P1 m6-2@P1"'
-
 # fleet serve: prod to exactly those named, whatever prod's branch names (a release's moves).
 sim_four P0
 sim_hold m4-2 release-mjs-1
@@ -454,30 +407,17 @@ check "fewer than the floor is refused, nothing changed" eval '! sim_fleet serve
 echo 9 > "$SIM/m/m6-1/down"
 check "and so is one that does not serve" eval '! sim_fleet serve m4-2 m6-1 && in_prod "m4-2@P1 m6-2@P1"'
 
-# Each server's keep, as its ship status line ends (brain's install-mini.sh), judged by fleet status and health against
-# prod's previous, recorded at the flip, and a quarter of the volume's free space.
+# One off: the two commits serve together, as a release named them.
 sim_four P0
-echo "P0 PP" > "$dots_state/prod"
-for server in m4-1 m6-1 m4-2 m6-2; do echo ", keeps PP 0h 1.0 GiB unshared" > "$SIM/m/$server/keep"; done
-echo ", keeps C9 0h 1.0 GiB unshared" > "$SIM/m/m6-1/keep"
-echo ", keeps PP 0h 1.0 GiB unshared, second copy plugins.aside" > "$SIM/m/m4-2/keep"
-echo ", keeps PP 2d 120.5 GiB unshared" > "$SIM/m/m6-2/keep"
-echo 400Gi > "$SIM/m/m6-2/free"
-sim_fleet status
-check "fleet status says each keep: its commit, age and unshared size" grep -q "^m4-1 .*, keeps PP 0h 1.0 GiB unshared$" "$SIM/out"
-check "loudly a server at prod's commit keeping another than prod's previous" \
-    grep -q "!! m6-1 runs prod's P0 but keeps C9, not prod's previous PP" "$SIM/out"
-check "loudly a second copy of the data beside the keep" grep -q "!! m4-2 holds a second copy of its data beside its keep: plugins.aside" "$SIM/out"
-check "loudly a keep over a quarter of its volume's free space" \
-    grep -q "!! m6-2's keep holds 120.5 GiB of its own, over a quarter of the 400.0 GiB free on its volume" "$SIM/out"
-sim_fleet health > /dev/null
-check "and health keeps the three failing, the good keep fine" eval \
-    '[ -e "$dots_state/failing/keep.m6-1" ] && [ -e "$dots_state/failing/keep.m4-2" ] && [ -e "$dots_state/failing/keep.m6-2" ] &&
-     [ ! -e "$dots_state/failing/keep.m4-1" ]'
-echo 1.2Ti > "$SIM/m/m6-2/free"
-sim_fleet status
-check "a keep that grew for 2.8 days (120.5 GiB at 1.8 an hour) with 1.2 TiB free: fine" \
-    eval '! grep -q "!! m6-2" "$SIM/out"'
+: > "$SIM/m/m4-1/unreachable"
+echo 1 > "$SIM/m/m4-1/down"
+sim_fleet serve m6-1 m4-2 > /dev/null
+sim_install P1 m6-2
+echo P1 > "$SIM/m/m6-2/running"
+check "one off: fleet serve has both commits serve together" eval 'sim_fleet serve m6-1 m4-2 m6-2 && in_prod "m4-2@P0 m6-1@P0 m6-2@P1"'
+echo P1 > "$SIM/pin.prod"
+check "and nothing else moves meanwhile: no leave (75), join or flip" eval \
+    'status_is 75 sim_fleet leave m4-2 && sim_fleet join && sim_fleet tunnels && in_prod "m4-2@P0 m6-1@P0 m6-2@P1"'
 
 # A release: two out, then on C (installed); a prod server dies; the flip.
 sim_four P0

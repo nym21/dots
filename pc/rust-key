@@ -1,7 +1,7 @@
 #!/bin/sh
 # rust-key COMMIT...: one line a commit, the hash of the Rust bitviewd builds at it. Two commits with one key build the
 # same server, so this is the one definition of "same Rust": pc/bitview-dev shares a verdict by it, and brain's
-# fleet-build release.sh asks a release of other Rust than prod's for more checks.
+# fleet-build/release.mjs asks a release of other Rust than prod's for more checks.
 # The Rust: crates (less the crates bitviewd doesn't build), Cargo.toml, Cargo.lock, rust-toolchain.toml and .cargo,
 # with a release's metadata left out, since it changes no code (a release bumps the version in the manifests, the
 # lockfile and the files generated from them, and edits cargo-release's config, a metadata table Cargo ignores).
