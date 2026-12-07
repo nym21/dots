@@ -480,13 +480,11 @@ check "a server whose waiter is not yet: fleet join puts it back in prod" eval \
     'sim_fleet join && grep -qx prod "$SIM/m/m6-2/applied"'
 rm "$SIM/home/Developer/brain/bin/m6-2-lock"
 
-# A rollback with a server dead: two out would leave prod on one, under its floor, unless the caller lowers it.
+# With a server dead, two out would leave prod on one, under its floor.
 sim_four P0
 touch "$SIM/m/m6-1/unreachable"
 sim_fleet leave m4-2 > /dev/null
 check "one dead, one out: a second leave waits (75), the floor of 2" status_is 75 sim_fleet leave m6-2
-check "and with FLEET_FLOOR=1 (a rollback that must go on) it leaves: prod on m4-1" eval \
-    'FLEET_FLOOR=1 sim_fleet leave m6-2 && grep -qx prod "$SIM/m/m4-1/applied" && ! grep -qx prod "$SIM/m/m6-2/applied"'
 
 # A server out of prod on another commit, free (a release killed before it put it back): health's alarm.
 sim_four P0

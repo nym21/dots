@@ -459,12 +459,11 @@ in_state() {
 }
 
 # How many servers must keep TUNNEL ready at every step: one of prod's,
-# fleet.conf's floor, at prod's commit (current), or FLEET_FLOOR when the
-# caller lowers it (a rollback with a server dead: brain's release.sh says
-# when it needs it); a server's own, one; any other none.
+# fleet.conf's floor, at prod's commit (current); a server's own, one; any
+# other none.
 floor() {
-    awk -v tunnel="$1" -v lowered="${FLEET_FLOOR:-}" '
-        $1 == "floor" { least = lowered != "" ? lowered : $2 }
+    awk -v tunnel="$1" '
+        $1 == "floor" { least = $2 }
         $1 == "servers" { for (i = 2; i <= NF; i++) if ($i == tunnel) own = 1 }
         $1 == "role" && $2 == "prod" { for (i = 3; i <= NF; i++) if ($i == tunnel) prod = 1 }
         END { print (prod ? least : own ? 1 : 0) }' "$CONF"
