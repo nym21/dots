@@ -336,6 +336,16 @@ The tunnels use HTTP/2 rather than QUIC, `cloudflared`'s default: Bitview sends
 its responses uncompressed for Cloudflare to compress, and large ones reached
 the edge about 18% faster over HTTP/2, with small ones no slower.
 
+Each tunnel's routes are set at Cloudflare and reach its `cloudflared` just
+after it connects. Until then it serves the `--url` it starts with, Bitview's,
+which every tunnel routes to; without one it answers 503.
+
+Each `cloudflared`'s own messages go to
+`~/Library/Logs/dots/cloudflared-TUNNEL/cloudflared.log`, JSON, a line each,
+which it cuts at 1 MB, keeping 5 older files. At the default level, over
+HTTP/2, they hold no visitor's address and no request's URL or headers: keep
+both, as the debug level logs headers, and QUIC a failed request's URL.
+
 Cloudflare emails when a tunnel goes down, comes back, or degrades, but only
 for the shared `prod` tunnel: its one notification policy lists
 their tunnel IDs. Each server's own tunnel, `next` and `local` send no email,

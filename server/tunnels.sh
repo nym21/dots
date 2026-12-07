@@ -242,7 +242,13 @@ start_tunnel() {
     echo "Starting tunnel ${NAMES[$1]}..."
     # HTTP/2, not QUIC, cloudflared's default: Bitview's large uncompressed
     # responses reach the edge about 18% faster over it, and small ones no slower.
-    cloudflared tunnel run --protocol http2 --token-file <(printf '%s' "${TOKENS[$1]}") 3<&- &
+    # (Over QUIC it would also log each failed request's URL.)
+    # --url is the route every tunnel's settings at Cloudflare hold, served until
+    # they arrive and replace it: without it, those first requests get a 503.
+    # --log-directory keeps its own messages past a restart, in cloudflared.log
+    # there, which it cuts at 1 MB, keeping 5 older ones. (--logfile has no limit.)
+    cloudflared tunnel --log-directory "${LOG%/*}/cloudflared-${NAMES[$1]}" run --protocol http2 \
+        --url http://localhost:3110 --token-file <(printf '%s' "${TOKENS[$1]}") 3<&- &
     PIDS[$1]=$!
     unset "PORTS[$1]" "EXITED[$1]"
 }

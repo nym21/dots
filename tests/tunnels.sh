@@ -142,7 +142,7 @@ check "and runs with no tunnel" kill -0 "$workload"
 
 kill -TERM "$workload"
 wait "$workload" 2>/dev/null
-check "stopped, it stops its tunnels" fails /usr/bin/pgrep -f '^cloudflared tunnel run --protocol http2'
+check "stopped, it stops its tunnels" fails /usr/bin/pgrep -f '^cloudflared tunnel .*--protocol http2'
 
 check "its state says only the token file's tunnels, none" [ "$("$script" state)" = "tokens " ]
 finish
