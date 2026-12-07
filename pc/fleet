@@ -24,6 +24,10 @@ set -euo pipefail
 #                              (at prod's commit, free), taking none out;
 #                              SERVER... must end in prod (fleet health runs it
 #                              hourly, with none)
+#   fleet serve SERVER...      give prod's tunnel to exactly SERVER..., whatever commit
+#                              they run: they connect, then the others finish their
+#                              requests and leave (a release). 75, nothing changed,
+#                              when someone else was just granted one
 #   fleet update [SERVER...]   bring the systems of the servers out of prod up to
 #                              date, Bitview left as installed, and give prod to
 #                              the servers that serve what prod's branch names
@@ -115,7 +119,7 @@ cf() {
 }
 
 usage() {
-    echo "Usage: fleet init | status | update | restart | reboot | shutdown [--force] [SERVER...] | leave SERVER... | join [SERVER...] | floor | purge [SERVER...] | role [SERVER] | tunnels [--force] | rotate TUNNEL... | log [SINCE] | health" >&2
+    echo "Usage: fleet init | status | update | restart | reboot | shutdown [--force] [SERVER...] | leave SERVER... | join [SERVER...] | serve SERVER... | floor | purge [SERVER...] | role [SERVER] | tunnels [--force] | rotate TUNNEL... | log [SINCE] | health" >&2
     exit 1
 }
 
@@ -299,15 +303,18 @@ follow_job() {
 # "job " while it does), then tunnels.sh state. Empty for one that does not
 # answer. Under the fleet lock, keep each tunnel's observations even if its
 # connection has since dropped. It can reconnect with those builds without
-# fleet doing anything.
+# fleet doing anything. With ask_once, a server silent at its first probe is
+# asked no more, as each ask waits out ssh's 15 seconds.
+ask_once=''
 probe() {
     local server file state tunnel status pids=()
     for server in $(servers); do
+        [ -z "$ask_once" ] || [ ! -e "$work/live.$server" ] || answered "$server" || continue
         { on "$server" "cat ~/.config/dots/running/bitviewd 2>/dev/null; printf 'job '; $JOB status; echo; $TUNNELS_SH state" ||
             : ; } >"$work/live.$server" 2>/dev/null &
         pids+=("$!")
     done
-    wait "${pids[@]}"
+    wait ${pids[@]+"${pids[@]}"}
     : > "$work/serving"
     for file in "$work"/live.*; do
         state="$(serving_state "$file")"
@@ -344,9 +351,10 @@ answered() {
 # The commits a prod server may run: its pin, and FLEET_BESIDE's while a
 # release goes one server at a time, the two serving together (brain's
 # release.sh). A run without it keeps such a prod as it is, or ends the mix
-# once the floor serves the pin.
+# once the floor serves the pin. And what fleet serve's servers run.
+served=''
 prod_pins() {
-    echo "$(cat "$work/pin.prod") ${FLEET_BESIDE:-}"
+    echo "$(cat "$work/pin.prod") ${FLEET_BESIDE:-} $served"
 }
 # Whether SERVER may take TUNNEL: one of prod's only while it runs one of
 # prod_pins, so a server whose build failed or that restarts on another waits;
@@ -1478,6 +1486,44 @@ join_prod() {
     announce_pages
 }
 
+# Prod's tunnel to exactly SERVER..., all of them or nothing changed: at least
+# the floor, each serving (at the tip since it started), on the commits they run,
+# whatever prod's branch names. They gain it first, then the others leave, so a
+# release's every join, leave and flip is this one command, its checks the
+# release's own. One out of prod that someone else holds (a bench granted it since
+# the release read it) is not given back: 75, and the release reads again.
+serve_prod() {
+    local server role tunnel
+    tunnel="$(role_tunnels prod | cut -d ' ' -f 1)"
+    [ "$#" -ge "$(floor "$tunnel")" ] || { echo "$tunnel can't be served by $* alone, under its floor of $(floor "$tunnel")." >&2; exit 1; }
+    lock
+    cf_logged_in
+    fetch_tokens
+    work="$(mktemp -d)"
+    trap 'rm -rf "$work" "$LOCK"' EXIT
+    ask_once=1
+    roles
+    for server; do
+        case "$(holder "$server")" in
+            '' | fleet-auto | release-mjs-*) ;;
+            *) holding "$tunnel" | grep -qx "$server" || { echo "$server is held, so $tunnel stays as it is." >&2; exit 75; } ;;
+        esac
+        up "$server" || { echo "$server does not serve, so $tunnel stays as it is." >&2; exit 1; }
+        served="$served $(serving_state "$work/live.$server" | sed -n 's/.*rev=\([^#]*\)#.*/\1/p')"
+    done
+    for server in $(servers); do
+        role=next
+        case " $* " in *" $server "*) role=prod ;; esac
+        echo "$server $role $(role_tunnels "$role")"
+    done > "$work/conf"
+    converge
+    settled
+    [ -z "$incomplete" ] || exit 1
+    echo "$(utc) $tunnel: served by $*"
+    record_prod
+    announce_pages
+}
+
 # The connectors Cloudflare has connected for the tunnel ID, a line each.
 connectors() {
     cf tunnels connections list --tunnel-id "$1" | jq -r '.[] | select(.conns | length > 0) | .id'
@@ -2004,6 +2050,10 @@ case "$command" in
         leave_prod "$@"
         ;;
     join) join_prod "$@" ;;
+    serve)
+        [ "$#" -gt 0 ] || usage
+        serve_prod "$@"
+        ;;
     floor)
         [ "$#" -eq 0 ] || usage
         awk '$1 == "floor" { print $2 }' "$CONF"
