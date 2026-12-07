@@ -185,8 +185,7 @@ serve only their own tunnels. A server leaves prod only for timed work
 taker's servers at once) or a release's install, and comes back with
 `fleet join`, which the lock's release starts at once and `fleet health` also
 runs hourly: it only puts servers back, never takes one out or flips.
-`FLEET_FLOOR` lowers prod's floor for one run (a rollback with a
-server dead, which brain's release.sh names). No server builds Bitview, as a build beside a serving Bitview
+No server builds Bitview, as a build beside a serving Bitview
 stalls it for a minute (memory, not CPU, so `nice` does not help): a release
 builds it on the workstation, once for each CPU, its code byte for byte a
 mini's own build, and installs it on two servers out of prod, an M4 and an
