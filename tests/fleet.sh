@@ -412,6 +412,28 @@ check "a leave of a server out of prod while another fleet run holds fleet's loc
 rm -rf "${dots_state:?}/fleet.lock"
 check "and once that run ends: 0, said" eval 'sim_fleet leave m6-2 && grep -q "m6-2 is out of prod" "$SIM/out"' 
 
+# One off, a release one server at a time: the two commits serve together while FLEET_BESIDE names them.
+sim_four P0
+: > "$SIM/m/m4-1/unreachable"
+echo 1 > "$SIM/m/m4-1/down"
+on_new() { # SERVER FLEET_COMMAND...: out of prod, installed, back
+    local server="$1"
+    shift
+    sim_fleet leave "$server" && sim_install P1 "$server" && echo P1 > "$SIM/m/$server/running" && echo P1 > "$SIM/pin.prod" && sim_fleet "$@"
+}
+in_prod() { [ "$(tail -n 1 "$EVENTS" | sed 's/.*prod: //')" = "$1" ] && sim_floors; }
+export FLEET_BESIDE='P0 P1'
+check "one off: the first on the new commit joins the two on the old" eval 'on_new m6-2 tunnels && in_prod "m4-2@P0 m6-1@P0 m6-2@P1"'
+unset FLEET_BESIDE
+check "without FLEET_BESIDE nothing moves: no leave (75), join or flip" eval \
+    'status_is 75 sim_fleet leave m4-2 && sim_fleet join && sim_fleet tunnels && in_prod "m4-2@P0 m6-1@P0 m6-2@P1"'
+export FLEET_BESIDE='P0 P1'
+check "with it the second goes the same way, two serving throughout" eval 'on_new m4-2 tunnels && in_prod "m4-2@P1 m6-1@P0 m6-2@P1"'
+unset FLEET_BESIDE
+: > "$SIM/purges"
+check "then the last, without it; prod's cache is purged as the old commit leaves" eval \
+    'sim_fleet leave m6-1 && [ -s "$SIM/purges" ] && on_new m6-1 join m6-1 && in_prod "m4-2@P1 m6-1@P1 m6-2@P1"'
+
 # Each server's keep, as its ship status line ends (brain's install-mini.sh), judged by fleet status and health against
 # prod's previous, recorded at the flip, and a quarter of the volume's free space.
 sim_four P0
