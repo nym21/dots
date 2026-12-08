@@ -60,6 +60,12 @@ plist() {
 
     <key>KeepAlive</key>
     <true/>
+
+    <!-- Every packet over the tailnet goes through this process, and launchd
+         throttles a job's CPU without this: a busy Mac took a ping over it
+         from 4 ms to 64. -->
+    <key>ProcessType</key>
+    <string>Interactive</string>
 </dict>
 </plist>
 PLIST
