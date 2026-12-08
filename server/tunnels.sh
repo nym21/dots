@@ -418,6 +418,8 @@ trap cleanup EXIT
 # Noted, and acted on after the read in the loop: bash 3.2 times read -t with
 # an alarm, which, when a trap exits mid-read, fires during cleanup and spins.
 stop=''
+# An alarm that lands outside a read kills the script unless it is trapped.
+trap : ALRM
 trap 'stop=129' HUP
 trap 'stop=130' INT
 trap 'stop=143' TERM
