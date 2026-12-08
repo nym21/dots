@@ -188,8 +188,9 @@ runs hourly: it only puts servers back, never takes one out or flips.
 No server builds Bitview, as a build beside a serving Bitview
 stalls it for a minute (memory, not CPU, so `nice` does not help): a release
 builds it on the workstation, once for each CPU, its code byte for byte a
-mini's own build, and installs it on two servers out of prod, an M4 and an
-M6 (brain's `fleet-build/release.sh`). Roles are never kept, only read, each
+mini's own build, and installs it on servers out of prod, two at a time, an M4
+and an M6 (brain's `fleet-build/release.mjs`), moving them with `fleet serve`,
+which gives prod to exactly the servers it names. Roles are never kept, only read, each
 run. Pushing `prod` to the commit those two run has the next `fleet tunnels`
 or `fleet update` flip: they take prod's tunnels and the servers on the old
 commit leave them together (seconds); pushed back to what the others still
@@ -270,10 +271,7 @@ runs fleet on its own server (`fleet reboot --force m6-2` before a bench).
 prod; one someone waits for, who may have it now, takes it only when prod's
 floor needs it, its waiter's grant then waiting. One whose waiter can't have
 all its servers yet (the lock's status says `not yet`) serves prod meanwhile,
-and leaves with the rest at the grant. A release holds its
-servers from their install to their join and names its hold in
-`FLEET_HOLDER`: fleet changes those servers and
-gives them prod as if the holds were its own, and keeps them. fleet's own hold
+and leaves with the rest at the grant. fleet's own hold
 on a server it restarted ends once it serves. Nothing in `fleet.conf` changes
 for a hold.
 
@@ -414,18 +412,7 @@ has `SplatEnabled` on and `ConfigDataInstall` unset (reads as on). m4-2 gets
 `fleet status` prints a line per server with its role, and flags a server
 whose tunnels differ from its role's, a tunnel that serves more than one
 version, `prod` naming a commit fewer than two servers run, and a macOS
-update downloaded for `fleet update` to install. `ship status` ends with the
-server's keep (brain's `release/install-mini.sh`: the commit before, its binary
-and an APFS clone of its data): its commit, age, and unshared size, what
-deleting it would free, read from the volume (`server/private-size.c`, APFS's
-private size of each file, built there on first use). `fleet status` and
-`fleet health` call loud a keep over a quarter of the volume's free space (it
-grows about 1.8 GiB an hour, so a fixed size would call normal keeps loud) or
-of unknown size, a
-second copy of the data beside it, and a server at prod's commit keeping
-another than prod's previous, which fleet records at each flip
-(`~/Library/Application Support/dots/prod`). A keep never expires: prod once
-went back 1.6 days after a release.
+update downloaded for `fleet update` to install.
 
 Cloudflare emails when the shared `prod` tunnel goes down, comes
 back, or degrades. Each server's own tunnel sends no email.

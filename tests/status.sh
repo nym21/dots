@@ -23,11 +23,9 @@ check "every tunnel connected, 12 blocks behind: 3" [ "$(exits "$up behind=12")"
 check "Bitview not answering: 1" [ "$(exits "$up behind=''")" = 1 ]
 check "a tunnel not connected: 1" [ "$(exits 'workloads=3 names="prod m4-1" ready=1 behind=12')" = 1 ]
 check "a workload down: 1" [ "$(exits 'workloads=2 names="prod m4-1" ready=2 behind=0 down=" bitviewd"')" = 1 ]
-# The line ship status prints, as fleet status relays it ("SERVER ROLE LINE"),
-# read by brain's fleet-build/release.sh (not_ready, systems): a pending
-# restart says "restart pending", and macOS and Core read as there.
-# (Its data dir here: $TMP/bitview.)
-line_block="$(sed -n '/^short() {/,/log -1 --format=%h)" "$(kept)"$/p' "$REPO/server/status.sh" | sed "s|/Volumes/External/bitview|$TMP/bitview|g")"
+# The line ship status prints, as fleet status relays it ("SERVER ROLE LINE"):
+# a pending restart says so.
+line_block="$(sed -n '/^short() {/,/log -1 --format=%h)"$/p' "$REPO/server/status.sh")"
 status_line() { # INSTALLED-COMMIT RUNNING-COMMIT
     (
         local installed_commit=$1
@@ -43,30 +41,6 @@ status_line() { # INSTALLED-COMMIT RUNNING-COMMIT
     )
 }
 a=$(printf 'a%.0s' {1..40}) b=$(printf 'b%.0s' {1..40})
-pending="m4-2   next $(status_line "$b" "$a")"
-serving="m4-2   next $(status_line "$a" "$a")"
-check "release.sh reads a pending restart" [ "$(awk '/restart pending/ { print $1, "restart pending"; next } $3 == "unreachable" { print $1, "unreachable" }' <<< "$pending")" = "m4-2 restart pending" ]
-check "release.sh reads a server serving what is installed as ready" [ -z "$(awk '/restart pending/ { print $1; next } $3 == "unreachable" { print $1 }' <<< "$serving")" ]
-check "release.sh reads macOS and Core" [ "$(sed -nE 's/^([^ ]+) .*, macOS ([^ ,(]+).*, Core ([^ ,]+),.*/\1 macOS \2, Core \3/p' <<< "$pending")" = "m4-2 macOS 27.2, Core v32.1.0" ]
-# A keep (brain's install-mini.sh): its commit, age and unshared size last, from private-size (faked: 1 GiB), and a
-# second copy beside it said.
-mkdir -p "$TMP/.config/dots" "$TMP/.cache/dots" "$TMP/bitview/plugins.previous" "$TMP/bitview/plugins.aside"
-echo "$b" > "$TMP/.config/dots/previous"
-printf '#!/bin/sh\necho 1073741824\n' > "$TMP/.cache/dots/private-size"
-chmod +x "$TMP/.cache/dots/private-size"
-kept="m4-2   next $(status_line "$a" "$a")"
-check "the line ends with the keep's commit, age and unshared size, and a second copy" \
-    eval '[ "${kept##*, dots abc1234}" = ", keeps bbbbbbbb 0h 1.0 GiB unshared, second copy plugins.aside" ]'
-check "release.sh still reads it: ready, macOS and Core" eval \
-    '[ -z "$(awk "/restart pending/ { print \$1 }" <<< "$kept")" ] && [ "$(sed -nE "s/^([^ ]+) .*, macOS ([^ ,(]+).*, Core ([^ ,]+),.*/\1 macOS \2, Core \3/p" <<< "$kept")" = "m4-2 macOS 27.2, Core v32.1.0" ]'
-# A build of private-size cut short (cc writing its output, then failing) leaves nothing in its place, so the next
-# status builds it again and reads the size.
-rm -f "$TMP/.cache/dots/private-size"
-touch -t 202601010000 "$TMP/private-size.c"
-cc() { local out=''; while [ $# -gt 0 ]; do [ "$1" != -o ] || out=$2; shift; done; echo partial > "$out"; return 1; }
-status_line "$a" "$a" > /dev/null
-cc() { local out=''; while [ $# -gt 0 ]; do [ "$1" != -o ] || out=$2; shift; done; printf '#!/bin/sh\necho 1073741824\n' > "$out"; chmod +x "$out"; }
-kept="m4-2   next $(status_line "$a" "$a")"
-check "a private-size build cut short leaves nothing in place: the next status builds it and reads the size" \
-    eval '[ "${kept##*, dots abc1234}" = ", keeps bbbbbbbb 0h 1.0 GiB unshared, second copy plugins.aside" ]'
+check "a build installed but not running: restart pending" grep -q 'restart pending' <<< "$(status_line "$b" "$a")"
+check "the one running is the one installed: none" eval '! grep -q "restart pending" <<< "$(status_line "$a" "$a")"'
 finish

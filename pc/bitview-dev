@@ -6,7 +6,7 @@
 # verdict: UTC time, full commit, pass|release-pass|fail|held, what was measured
 # or why, and the commit's Rust key; match the third field exactly). A verdict
 # holds for every commit of the same Rust (the key: pc/rust-key's, the one
-# definition release.sh uses too), so a merge that adds only pages, or a
+# definition release.mjs uses too), so a merge that adds only pages, or a
 # release's version bump, is checked already:
 #   pass          its own server, running that build, indexed a block past the
 #                 height that same process first answered with, up to
