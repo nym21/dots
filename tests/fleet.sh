@@ -434,6 +434,26 @@ unset FLEET_BESIDE
 check "then the last, without it; prod's cache is purged as the old commit leaves" eval \
     'sim_fleet leave m6-1 && [ -s "$SIM/purges" ] && on_new m6-1 join m6-1 && in_prod "m4-2@P1 m6-1@P1 m6-2@P1"'
 
+# fleet serve: prod to exactly those named, whatever prod's branch names (a release's moves).
+sim_four P0
+sim_hold m4-2 release-mjs-1
+check "fleet serve: the two it doesn't name leave, two serving throughout" eval 'sim_fleet serve m4-1 m6-1 && in_prod "m4-1@P0 m6-1@P0"'
+sim_install P1 m4-2 m6-2
+for server in m4-2 m6-2; do echo P1 > "$SIM/m/$server/running"; done
+: > "$SIM/purges"
+check "then a flip, before prod's branch moves: purged once, after the old ones left" eval \
+    'sim_fleet serve m4-2 m6-2 && in_prod "m4-2@P1 m6-2@P1" && [ "$(grep -cx prod "$SIM/purges")" = 1 ] && [ ! -e "$SIM/premature-purges" ]'
+check "and the hourly join changes nothing meanwhile" eval 'sim_fleet join && in_prod "m4-2@P1 m6-2@P1"'
+sim_hold m6-2 bench
+check "one in prod stays, though held" eval 'sim_fleet serve m4-2 m6-2 && in_prod "m4-2@P1 m6-2@P1"'
+sim_hold m6-1 bench
+check "one out of prod that someone else holds is not given it: 75, nothing changed" eval 'status_is 75 sim_fleet serve m4-2 m6-1 && in_prod "m4-2@P1 m6-2@P1"'
+sim_hold m6-1
+sim_hold m6-2
+check "fewer than the floor is refused, nothing changed" eval '! sim_fleet serve m4-2 && in_prod "m4-2@P1 m6-2@P1"'
+echo 9 > "$SIM/m/m6-1/down"
+check "and so is one that does not serve" eval '! sim_fleet serve m4-2 m6-1 && in_prod "m4-2@P1 m6-2@P1"'
+
 # Each server's keep, as its ship status line ends (brain's install-mini.sh), judged by fleet status and health against
 # prod's previous, recorded at the flip, and a quarter of the volume's free space.
 sim_four P0
