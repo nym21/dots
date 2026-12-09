@@ -1,7 +1,7 @@
 # dots
 
 Shared macOS dotfiles and setup for a workstation and headless Mac minis.
-The workstation is an agents' Mac: it runs T3 Code, Claude Code, and Codex,
+The workstation is an agents' Mac: it runs T3 Code and Claude Code,
 controls the minis with `fleet`, and reaches them over Tailscale. It installs
 what that work needs and nothing personal.
 Run commands from this repository's root as your normal login user.
@@ -28,10 +28,10 @@ and the role's dotfiles into your home directory, keeping existing files as
 `.backup`; edit the repository's files to change them. On the workstation, it
 also has dots push over SSH, as the workstation makes every Git write.
 
-Codex and Claude Code write machine state into their settings, such as
-trusted projects, hooks, and auto mode, so their settings cannot be linked:
-setup and `ship update` merge `shared/home/.codex/config.toml` and
-`shared/home/.claude/settings.json` into each machine's own file. Shared keys
+Claude Code writes machine state into its settings, such as trusted
+projects, hooks, and auto mode, so its settings cannot be linked: setup and
+`ship update` merge `shared/home/.claude/settings.json` into each machine's
+own file. Shared keys
 overwrite the machine's values and the rest is kept; removing a key from a
 shared file does not remove it from machines that have it.
 
@@ -73,7 +73,7 @@ and sets it everywhere that holds it: the account, the login keychain, the
 ## Layout
 
 - `shared/`: what both roles use: packages, shell dotfiles, setup internals, and `ship`; also the servers' Helix config.
-- `pc/`: the workstation: development tools, Codex and Claude Code, Chromium for screenshots and checks, `ffmpeg`, `ios-webkit-debug-proxy` for Mobile Safari on a real iPhone, Transmission's Mullvad tunnel, `fleet`, `trex`, and Cloudflare's `cf`, which Bun runs as the workstation has no Node. Its own Bitview, a debug build of the commit `pc/bitview-dev` checks (`~/Developer/mono`'s `next` once it moves, or a release's candidate; built by `pc/bitview-bin` from the commit alone, each verdict a line in `~/Library/Application Support/bitviewd/checked.tsv`; the check behind the invariants release builds leave out; a new indexer format rebuilds its data from genesis, in debug, and a build of an older format is held), is served to the tailnet alone, at port 4110 of its name.
+- `pc/`: the workstation: development tools, Claude Code, Chromium for screenshots and checks, `ffmpeg`, `ios-webkit-debug-proxy` for Mobile Safari on a real iPhone, Transmission's Mullvad tunnel, `fleet`, `trex`, and Cloudflare's `cf`, which Bun runs as the workstation has no Node. Its own Bitview, a debug build of the commit `pc/bitview-dev` checks (`~/Developer/mono`'s `next` once it moves, or a release's candidate; built by `pc/bitview-bin` from the commit alone, each verdict a line in `~/Library/Application Support/bitviewd/checked.tsv`; the check behind the invariants release builds leave out; a new indexer format rebuilds its data from genesis, in debug, and a build of an older format is held), is served to the tailnet alone, at port 4110 of its name.
 - `server/`: headless setup, profile, Helix and difftastic, and the workloads.
 - `tests/`: stand-in tests of `fleet` and the scripts it runs on the servers,
   each run on this Mac alone with fakes for whatever it would change or reach:
@@ -122,8 +122,7 @@ nothing, then `ship apply` restarts only what runs an older build than the one
 installed, for the seconds that takes. It then runs `ship clean`, which keeps
 what is in use and frees the rest: Homebrew's downloads, Rust toolchains but the
 default and those a project pins, Cargo's caches, builds unused for 30 days,
-old releases of Codex's packages, and simulator runtimes but the newest stable
-iOS. Last, if macOS has an update, it downloads it, waits 30 seconds for
+and simulator runtimes but the newest stable iOS. Last, if macOS has an update, it downloads it, waits 30 seconds for
 Ctrl-C, stops a server's workloads cleanly, installs it, and restarts, the
 workloads coming back at boot, or at once if the install fails or does not
 restart the Mac within 10 minutes; without one, it installs the newest of the

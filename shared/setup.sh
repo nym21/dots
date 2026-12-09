@@ -83,25 +83,19 @@ link_commands() {
     rm -f ~/.local/bin/dots
 }
 
-# Codex and Claude Code write machine state into their settings (trusted
-# projects, hooks, auto mode), replacing a symlink or dirtying the repository
-# through it. So the shared settings are merged into each machine's own file
-# instead, overwriting the keys they set and keeping the rest; ship update
-# merges them again.
-merge_agent_settings() {
-    local file tmp
-    mkdir -p ~/.codex ~/.claude
-    for file in ~/.codex/config.toml ~/.claude/settings.json; do
-        if [ -L "$file" ]; then
-            tmp="$(mktemp)"
-            cat "$file" > "$tmp" 2>/dev/null || true
-            rm "$file"
-            mv "$tmp" "$file"
-        fi
-    done
-    uv run --quiet "$SHARED_DIR/merge-toml.py" \
-        "$SHARED_DIR/home/.codex/config.toml" ~/.codex/config.toml
-    file=~/.claude/settings.json
+# Claude Code writes machine state into its settings (trusted projects, hooks,
+# auto mode), replacing a symlink or dirtying the repository through it. So the
+# shared settings are merged into the machine's own file instead, overwriting
+# the keys they set and keeping the rest; ship update merges them again.
+merge_claude_settings() {
+    local file=~/.claude/settings.json tmp
+    mkdir -p ~/.claude
+    if [ -L "$file" ]; then
+        tmp="$(mktemp)"
+        cat "$file" > "$tmp" 2>/dev/null || true
+        rm "$file"
+        mv "$tmp" "$file"
+    fi
     [ -s "$file" ] || echo '{}' > "$file"
     tmp="$(mktemp)"
     jq -s '.[0] * .[1]' "$file" "$SHARED_DIR/home/.claude/settings.json" > "$tmp"

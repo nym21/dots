@@ -115,7 +115,7 @@ if [ -n "$unlisted" ]; then
 fi
 case "$ROLE" in
     pc)
-        merge_agent_settings
+        merge_claude_settings
         update_cargo_hawk
         install_fleet_health
         install_cf

@@ -16,8 +16,8 @@ update_cargo_hawk
 install_fleet_health
 
 # --- Agents ---
-echo "Merging Codex and Claude Code settings..."
-merge_agent_settings
+echo "Merging Claude Code settings..."
+merge_claude_settings
 
 # A second Claude account, in its own config dir: only its login and session
 # state are its own, and the rest is linked to the first account's, so both
