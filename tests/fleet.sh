@@ -134,7 +134,7 @@ check "prod's cache purged once, after the flip" eval \
     '[ "$(grep -cx prod "$SIM/purges")" = 1 ] && [ ! -e "$SIM/premature-purges" ]'
 check "fleet floor prints fleet.conf's floor" eval 'sim_fleet floor && [ "$(cat "$SIM/out")" = 2 ]'
 check "fleet role names the new roles" eval \
-    'sim_fleet role && [ "$(sort "$SIM/out" | xargs)" = "m4-1 next m4-2 prod m6-1 next m6-2 prod" ]'
+    'sim_fleet role && [ "$(awk "{ print \$1, \$2 }" "$SIM/out" | sort | xargs)" = "m4-1 next m4-2 prod m6-1 next m6-2 prod" ]'
 echo P0 > "$SIM/pin.prod"
 check "prod pushed back to what the pair that left runs flips back at once" eval \
     'sim_fleet update && sim_final "m4-1 m6-1" N1 && sim_floors'
@@ -343,7 +343,7 @@ check "two serve, a third leave (m6-1): 75, nothing changed, said" eval \
     'status_is 75 sim_fleet leave m6-1 && sim_final "m4-1 m6-1" P0 && grep -q "below its floor of 2" "$SIM/out"'
 check "a leave of a server out of prod: 0, nothing changed" eval 'sim_fleet leave m4-2 && sim_final "m4-1 m6-1" P0'
 check "fleet role names those out next" eval \
-    'sim_fleet role && [ "$(sort "$SIM/out" | xargs)" = "m4-1 prod m4-2 next m6-1 prod m6-2 next" ]'
+    'sim_fleet role && [ "$(awk "{ print \$1, \$2 }" "$SIM/out" | sort | xargs)" = "m4-1 prod m4-2 next m6-1 prod m6-2 next" ]'
 : > "$EVENTS"
 sim_hold m4-2
 check "a join puts back the one whose hold ended, not one held" eval 'sim_fleet join && sim_final "m4-1 m6-1 m4-2" P0 && sim_floors'

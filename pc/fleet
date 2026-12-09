@@ -14,8 +14,9 @@ set -euo pipefail
 #                              Cloudflare's logins, each server's own tunnel, its
 #                              password, and the Rex app's forwards
 #   fleet status [SERVER...]   one line per server, its role, and what differs from fleet.conf
-#   fleet role [SERVER]        each server's role now, or SERVER's: prod, or next
-#                              (out of prod: held, installing, or on another commit)
+#   fleet role [SERVER]        each server's role now and its site, or SERVER's role:
+#                              prod, or next (out of prod: held, installing, or on
+#                              another commit)
 #   fleet leave SERVER...      take SERVER... out of prod's tunnels, all or none,
 #                              only while the floor stays at prod's commit without
 #                              them; exit 75 when it would not, so the lock's grant
@@ -42,6 +43,23 @@ set -euo pipefail
 #                              and when below its floor, from their tunnels.log
 #   fleet purge [SERVER...]    purge Cloudflare's cache of the servers' hostnames
 #   fleet health               fleet join, then log and report what fails, hourly
+#   fleet borrow [--all] [CPU] the server (of CPU, m4 or m6) to lend for heavy work
+#                              now, changing nothing: out of prod first, then from
+#                              the site with the most prod servers to spare, this
+#                              Mac's site, the least loaded; 75 when none can be.
+#                              The work then runs under its lock (SERVER-lock run),
+#                              whose grant takes it out of prod (fleet leave)
+#
+# Sites: the servers sit on different home networks, which can change at any
+# time, so each server's site is read live, as macOS names its network: the
+# router's hardware address (NetworkSignature). Prod keeps at least one server
+# at every site that has one holding it ready, on top of its floor, at every
+# step: whatever takes servers out of prod (leave, a flip, serve, update,
+# restart, reboot, shutdown, and a lock's grant through leave) passes the one
+# check, keeps_floor. A site may lose its last only when that server must go:
+# for its own work (update, restart, reboot, shutdown), last in the run, or as
+# prod moves to a commit it does not run; one site at a time, said loudly.
+# Leave, borrow and any other convenience never empty one.
 #
 # update, restart, reboot, shutdown and tunnels take brain's lock for timed
 # work on each server before they change it, and stop at one someone holds,
@@ -90,6 +108,13 @@ UPDATES_OFF='~/Developer/dots/server/updates-off.sh'
 # shellcheck disable=SC2088
 TUNNELS_SH='~/Developer/dots/server/tunnels.sh'
 server_user=mini
+# A server's site, "site ROUTER-MAC", from macOS's network signature of its
+# primary service; nothing when it has none. Run there by its login shell
+# (fish on some), and here by bash for this Mac's own.
+SITE_SH="$(cat <<'EOF'
+printf 'show State:/Network/Global/IPv4\n' | scutil | awk '$1 == "PrimaryService" { print "show State:/Network/Service/" $3 "/IPv4" }' | scutil | awk '$1 == "NetworkSignature" { sub(/.*RouterHardwareAddress=/, "", $3); print "site", $3 }'
+EOF
+)"
 # How long a server may take to serve again: a macOS upgrade, or Bitview
 # recomputing what a new version changed, which can take hours.
 ready_timeout=$((12 * 3600))
@@ -118,7 +143,7 @@ cf() {
 }
 
 usage() {
-    echo "Usage: fleet init | status | update | restart | reboot | shutdown [--force] [SERVER...] | leave SERVER... | join | serve SERVER... | floor | purge [SERVER...] | role [SERVER] | tunnels [--force] | rotate TUNNEL... | log [SINCE] | health" >&2
+    echo "Usage: fleet init | status | update | restart | reboot | shutdown [--force] [SERVER...] | leave SERVER... | join | serve SERVER... | floor | purge [SERVER...] | role [SERVER] | borrow [--all] [CPU] | tunnels [--force] | rotate TUNNEL... | log [SINCE] | health" >&2
     exit 1
 }
 
@@ -150,11 +175,16 @@ role_of() {
     entries "$1" | awk '{ print $2 }'
 }
 
-# The servers given, or all, those not in prod first, and in each role those
-# with fewer tunnels first, in fleet.conf's order otherwise.
+# The servers given, or all, those not in prod first, with fewer tunnels first;
+# then those in prod, from the site with the most in prod first, so one alone
+# at its site goes last; in fleet.conf's order otherwise.
 order() {
+    local server other
     entries "$@" | awk '$2 != "prod" { print NF, $1 }' | sort -s -n -k1,1 | cut -d ' ' -f 2
-    entries "$@" | awk '$2 == "prod" { print NF, $1 }' | sort -s -n -k1,1 | cut -d ' ' -f 2
+    for server in $(entries "$@" | awk '$2 == "prod" { print $1 }'); do
+        # shellcheck disable=SC2046
+        echo "$(for other in $(entries | awk '$2 == "prod" { print $1 }'); do site_of "$other"; done | grep -cxF "$(site_of "$server")") $server"
+    done | sort -s -rn -k1,1 | cut -d ' ' -f 2
 }
 
 # Each server and a tunnel it serves, a line each: its role's, and the one
@@ -299,7 +329,7 @@ follow_job() {
 # What each server runs and holds now, read from all at once into
 # $work/live.SERVER: the mode and build each of its workloads runs, as their
 # starts recorded them, then whether a job of fleet's runs there (a line
-# "job " while it does), then tunnels.sh state. Empty for one that does not
+# "job " while it does), its site and load, then tunnels.sh state. Empty for one that does not
 # answer. Under the fleet lock, keep each tunnel's observations even if its
 # connection has since dropped. It can reconnect with those builds without
 # fleet doing anything. With ask_once, a server silent at its first probe is
@@ -309,7 +339,7 @@ probe() {
     local server file state tunnel status pids=()
     for server in $(servers); do
         [ -z "$ask_once" ] || [ ! -e "$work/live.$server" ] || answered "$server" || continue
-        { on "$server" "cat ~/.config/dots/running/bitviewd 2>/dev/null; printf 'job '; $JOB status; echo; $TUNNELS_SH state" ||
+        { on "$server" "cat ~/.config/dots/running/bitviewd 2>/dev/null; printf 'job '; $JOB status; echo; $SITE_SH; sysctl -n vm.loadavg hw.ncpu | xargs echo load; $TUNNELS_SH state" ||
             : ; } >"$work/live.$server" 2>/dev/null &
         pids+=("$!")
     done
@@ -346,6 +376,17 @@ up() {
 }
 answered() {
     grep -q '^tokens' "$work/live.$1"
+}
+# SERVER's site, from the last probe: one that answered without naming its
+# network is a site of its own, the safe guess; one that did not answer has none.
+site_of() {
+    answered "$1" || return 0
+    sed -n 's/^site //p' "$work/live.$1" | grep . || echo "?$1"
+}
+# The sites of SERVER..., once each, on one line.
+sites_of() {
+    local server
+    for server; do site_of "$server"; done | sort -u | xargs
 }
 # The commits a prod server may run: its pin, and in fleet serve what its
 # servers run, two commits while a release has one server off. Any other run
@@ -423,7 +464,8 @@ qualifies() {
 # last probe and prod's pin: prod for every server that qualifies and nobody
 # waits for when at least prod's floor do, else for every server that
 # qualifies when that makes the floor (its waiter's grant then waits, its place
-# kept: prod's floor comes first), else for those holding prod's
+# kept: prod's floor comes first), and one someone waits for whose site has
+# no other (at least one a site, keeps_sites), else for those holding prod's
 # tunnel ready, which keep it until enough serve the pin (a flip waits for
 # two); next for the others. Nothing is kept between runs, so an interrupted
 # flip, a rollback (prod's branch moved back) and a prod server gone are all
@@ -437,6 +479,10 @@ assign() {
         if [ -n "$(waiting "$server")" ]; then waited="$waited $server"; else members="$members $server"; fi
     done
     [ "$(wc -w <<< "$members")" -ge "$need" ] || members="$members $waited"
+    for server in $waited; do
+        # shellcheck disable=SC2086
+        case " $(sites_of $members) " in *" $(site_of "$server") "*) ;; *) members="$members $server" ;; esac
+    done
     [ "$(wc -w <<< "$members")" -ge "$need" ] || members="$(in_state "$tunnel" ready | xargs)"
     for server in $(servers); do
         role=next
@@ -534,17 +580,65 @@ give_all() {
     [ -z "$failed" ] || exit 1
 }
 
-# Whether TUNNEL keeps its floor without SERVER...: the others holding it
-# ready that may take it (counted), as the last probe found, number at least
-# its floor. It says why not.
+# The one check before any server leaves a tunnel: whether TUNNEL keeps its
+# floor without SERVER..., all of them, as the last probe found it: the others
+# holding it ready that may take it (counted) number at least its floor; and,
+# for one of prod's, its sites (keeps_sites). It says why not.
 keeps_floor() {
-    local tunnel="$1" others need
+    local tunnel="$1" ready others need
     shift
+    ready="$(in_state "$tunnel" ready | xargs)"
     # shellcheck disable=SC2046
-    others="$(counted "$tunnel" $(minus "$(in_state "$tunnel" ready)" "$*") | xargs)"
+    others="$(counted "$tunnel" $(minus "$ready" "$*") | xargs)"
     need="$(floor "$tunnel")"
-    [ "$(wc -w <<< "$others")" -lt "$need" ] || return 0
-    echo "$tunnel would be left with ${others:-no server}, below its floor of $need; leaving it on $*." >&2
+    if [ "$(wc -w <<< "$others")" -lt "$need" ]; then
+        echo "$tunnel would be left with ${others:-no server}, below its floor of $need; leaving it on $*." >&2
+        return 1
+    fi
+    # shellcheck disable=SC2046
+    keeps_sites "$tunnel" $(minus "$ready" "$*")
+}
+
+# Whether prod's TUNNEL, held ready by SERVER... alone (those holding it ready
+# now and those gaining it), keeps a server at every site that has one holding
+# it ready now. A site loses its last only when those leaving it must go, as
+# $out says: own, their own work (down); move, prod moving to a commit they do
+# not run (converge, serve); never otherwise (leave, borrow). Then one site at
+# a time, and none while another site already has none, said loudly. It says
+# why not.
+out=''
+keeps_sites() {
+    local tunnel="$1" ready leaving emptied bare server why='' may=''
+    shift
+    case " $(role_tunnels prod) " in *" $tunnel "*) ;; *) return 0 ;; esac
+    ready="$(in_state "$tunnel" ready | xargs)"
+    leaving="$(minus "$ready" "$*" | xargs)"
+    # shellcheck disable=SC2046,SC2086
+    emptied="$(minus "$(sites_of $ready)" "$(sites_of "$@")" | xargs)"
+    [ -n "$emptied" ] || return 0
+    # shellcheck disable=SC2046,SC2086
+    bare="$(minus "$(sites_of $(servers))" "$(sites_of $ready)" | xargs)"
+    # (Each leaving that site must go: one that may stay keeps it.)
+    for server in $leaving; do
+        [ "$(site_of "$server")" = "$emptied" ] || continue
+        if [ "$out" = own ]; then
+            why="$why${why:+, }$server for its own work"
+        elif [ "$out" = move ] && ! at_pin "$server" "${served:-$(cat "$work/pin.prod")}"; then
+            why="$why${why:+, }$server as prod moves to a commit it does not run"
+        else
+            may="$may $server"
+        fi
+    done
+    if [ "$(wc -w <<< "$emptied")" -gt 1 ]; then
+        echo "$tunnel would leave the sites $emptied with no server at once; leaving it on $leaving." >&2
+    elif [ -n "$bare" ]; then
+        echo "$tunnel would leave site $emptied with no server while site $bare already has none; leaving it on $leaving." >&2
+    elif [ -n "$may" ]; then
+        echo "$tunnel would leave site $emptied with no server, though${may} may stay there (at least one a site); leaving it on $leaving." >&2
+    else
+        echo "!! $(utc) site $emptied loses its last server holding $tunnel: $why. Back once it serves again." >&2
+        return 0
+    fi
     return 1
 }
 
@@ -564,7 +658,7 @@ down() {
     shared="$(minus "$(tokens "$server")" "$server" | xargs)"
     for tunnel in $shared; do
         # shellcheck disable=SC2086
-        keeps_floor "$tunnel" "$server" ${going:-} || return 1
+        out=own keeps_floor "$tunnel" "$server" ${going:-} || return 1
     done
     [ -n "$shared" ] || return 0
     # shellcheck disable=SC2046
@@ -632,7 +726,7 @@ converge_tunnel() {
     fi
     # (Counted again just before, as gaining took time.)
     # shellcheck disable=SC2086
-    if [ -n "$losing" ] && keeps_floor "$tunnel" $losing; then
+    if [ -n "$losing" ] && out=move keeps_floor "$tunnel" $losing; then
         give_all - "$tunnel" $losing
         probe
     fi
@@ -1395,13 +1489,15 @@ join_prod() {
 }
 
 # Prod's tunnel to exactly SERVER..., all of them or nothing changed: at least
-# the floor, each serving (at the tip since it started), on the commits they run,
+# the floor, a server at every site that has one in prod unless those there
+# leave for a commit they do not run (keeps_sites), each serving (at the tip
+# since it started), on the commits they run,
 # whatever prod's branch names. They gain it first, then the others leave, so a
 # release's every join, leave and flip is this one command, its checks the
 # release's own. One out of prod that someone else holds (a bench granted it since
 # the release read it) is not given back: 75, and the release reads again.
 serve_prod() {
-    local server role tunnel
+    local server role tunnel why
     tunnel="$(role_tunnels prod | cut -d ' ' -f 1)"
     [ "$#" -ge "$(floor "$tunnel")" ] || { echo "$tunnel can't be served by $* alone, under its floor of $(floor "$tunnel")." >&2; exit 1; }
     lock
@@ -1419,6 +1515,8 @@ serve_prod() {
         up "$server" || { echo "$server does not serve, so $tunnel stays as it is." >&2; exit 1; }
         served="$served $(serving_state "$work/live.$server" | sed -n 's/.*rev=\([^#]*\)#.*/\1/p')"
     done
+    # (Before any gains it; converge checks again before any leaves, and says then a site it leaves.)
+    why="$(out=move keeps_sites "$tunnel" "$@" 2>&1)" || { echo "$why So $tunnel stays as it is." >&2; exit 1; }
     for server in $(servers); do
         role=next
         case " $* " in *" $server "*) role=prod ;; esac
@@ -1889,6 +1987,60 @@ watch() {
     report
 }
 
+# fleet borrow: the server to lend for heavy work now, of CPU if given (a name
+# prefix: m4, m6), changing nothing: one serving, with no job of fleet's, held
+# and waited for by no one, and out of prod or free to leave it (keeps_floor,
+# as its lock's grant asks through fleet leave). Out of prod first, then from
+# the site with the most servers in prod, then this Mac's site, then the least
+# loaded per core. With --all, every server, best first, and why it is lent or
+# not. 75, naming why, when none can be.
+borrow() {
+    local all='' server other tunnel why bad mine site in spare here load prod rows
+    [ "${1:-}" != --all ] || { all=1; shift; }
+    work="$(mktemp -d)"
+    trap 'rm -rf "$work"' EXIT
+    roles
+    prod="$(role_tunnels prod | cut -d ' ' -f 1)"
+    mine="$(bash -c "$SITE_SH" | sed -n 's/^site //p')"
+    rows="$(for server in $(servers); do
+        case "$server" in "${1:-}"*) ;; *) continue ;; esac
+        why=''
+        if ! answered "$server"; then why="does not answer"
+        elif ! up "$server"; then why="does not serve"
+        elif busy "$server"; then why="a job of fleet's runs there"
+        elif [ -n "$(holder "$server")" ]; then why="held by $(holder "$server")"
+        elif [ -n "$(waiting "$server" all)" ]; then why="waited for by $(waiting "$server" all | xargs)"
+        fi
+        in=0
+        for tunnel in $(minus "$(tokens "$server")" "$server"); do
+            in=1
+            [ -n "$why" ] || why="$(keeps_floor "$tunnel" "$server" 2>&1)" || :
+        done
+        site="$(site_of "$server")"
+        spare="$(for other in $(in_state "$prod" ready); do site_of "$other"; done | grep -cxF "${site:-none}" || :)"
+        here=1
+        [ -z "$mine" ] || [ "$site" != "$mine" ] || here=0
+        load="$(awk '$1 == "load" { printf "%.2f", $3 / $NF }' "$work/live.$server")"
+        if [ -n "$why" ]; then
+            why="not lent: $why"
+        else
+            why="lent: $([ "$in" = 0 ] && echo "out of prod" || echo "in prod, $spare of its site's in prod"), $([ "$here" = 0 ] && echo "this Mac's site" || echo "another site than this Mac's"), load $load a core"
+        fi
+        bad=1
+        [ "${why%%:*}" != lent ] || bad=0
+        printf '%d %d %d %d %s %s\t%s\n' "$bad" "$in" "$((in ? -spare : 0))" "$here" "${load:-9}" "$server" "$why"
+    done | sort -s -k1,1n -k2,2n -k3,3n -k4,4n -k5,5g)"
+    if [ -n "$all" ]; then
+        awk -F '\t' '{ split($1, f, " "); printf "%-6s %s\n", f[6], $2 }' <<< "$rows"
+    fi
+    if [ "$(head -c 1 <<< "$rows")" != 0 ]; then
+        [ -n "$all" ] || awk -F '\t' '{ split($1, f, " "); printf "%s: %s\n", f[6], $2 }' <<< "$rows" >&2
+        echo "No server can be lent now." >&2
+        exit 75
+    fi
+    [ -n "$all" ] || head -1 <<< "$rows" | awk -F '\t' '{ split($1, f, " "); print f[6] }'
+}
+
 [ "$#" -ge 1 ] || usage
 command="$1"
 shift
@@ -1900,7 +2052,7 @@ case "$command:${1:-}" in
         ;;
 esac
 case "$command" in
-    log | rotate) ;;
+    log | rotate | borrow) ;;
     *) for server; do
         servers | grep -qx "$server" || { echo "$server is not in $CONF." >&2; exit 1; }
     done ;;
@@ -1927,7 +2079,10 @@ case "$command" in
         work="$(mktemp -d)"
         trap 'rm -rf "$work"' EXIT
         roles
-        if [ "$#" -eq 1 ]; then role_of "$1"; else awk '{ print $1, $2 }' "$work/conf"; fi
+        if [ "$#" -eq 1 ]; then role_of "$1"; else while read -r server role _; do
+            site="$(site_of "$server")"
+            echo "$server $role ${site:-unknown}"
+        done < "$work/conf"; fi
         ;;
     health)
         [ "$#" -eq 0 ] || usage
@@ -1955,6 +2110,10 @@ case "$command" in
     serve)
         [ "$#" -gt 0 ] || usage
         serve_prod "$@"
+        ;;
+    borrow)
+        [ "$#" -le 2 ] || usage
+        borrow "$@"
         ;;
     floor)
         [ "$#" -eq 0 ] || usage

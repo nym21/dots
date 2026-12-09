@@ -97,9 +97,10 @@ ship clean     # Free what caches and old builds take; ship update runs it too.
 ship status    # On the workstation: what only you can do, while it is missing.
 fleet init     # On the workstation: what fleet needs from you, once: logins, tunnels, passwords, Rex.
 fleet status   # On the workstation: one line per server, its role, and what is due.
-fleet role     # On the workstation: which servers serve prod and which next.
+fleet role     # On the workstation: which servers serve prod and which next, and each one's site (its home network).
+fleet borrow   # On the workstation: the server to lend for heavy work now, never prod's last at its site; run it under its lock.
 fleet update   # On the workstation: update the systems of the servers out of prod; prod moves to those on its commit.
-fleet leave    # On the workstation: take a server out of prod, while two stay; a take of its lock runs it.
+fleet leave    # On the workstation: take a server out of prod, while two stay and every site keeps one; a take of its lock runs it.
 fleet join     # On the workstation: put back in prod every server that may serve it; health runs it hourly.
 fleet restart  # On the workstation: restart the servers' workloads cleanly, in turn.
 fleet reboot   # On the workstation: restart the servers themselves, cleanly, in turn.

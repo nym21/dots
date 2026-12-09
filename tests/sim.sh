@@ -80,6 +80,11 @@ case "$cmd" in
         fi
         read -r job < "$M/job" || job=''
         echo "job $job"
+        # Its site (home unless set) and load.
+        site=home
+        [ ! -e "$M/site" ] || read -r site < "$M/site"
+        echo "site $site"
+        echo "load { 0.10 0.10 0.10 } 10"
         tokens='' applied=''
         while read -r t; do tokens="$tokens $t"; done 2> /dev/null < "$M/tokens"
         while read -r t; do applied="$applied $t"; done < "$M/applied"
