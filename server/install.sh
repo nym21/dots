@@ -110,18 +110,6 @@ fi
 if bitcoind="$("$SERVER_DIR/workloads.sh" pid bitcoind)" && binary_stale bitcoind "$bitcoind"; then
     restart="$restart tunnels bitviewd bitcoind"
 fi
-# TEMPORARY, for the rollout of workloads.sh's locked loop (2026-11-29), with
-# its old_loop: a workload run by a loop from before, which never wrote its
-# NAME.loop, restarts into one, with what needs it.
-for name in tunnels bitviewd bitcoind; do
-    if [ ! -e "$RUNNING_DIR/$name.loop" ] && pgrep -qf "server/workloads\.sh supervise $name\$"; then
-        case "$name" in
-            tunnels) restart="$restart tunnels" ;;
-            bitviewd) restart="$restart tunnels bitviewd" ;;
-            bitcoind) restart="$restart tunnels bitviewd bitcoind" ;;
-        esac
-    fi
-done
 if [ "$step" = pending ]; then
     # shellcheck disable=SC2086 # one line, the names apart
     echo $restart

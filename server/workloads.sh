@@ -56,33 +56,12 @@ loop_file() {
     echo "$RUNNING_DIR/$1.loop"
 }
 
-# Whether NAME's loop holds its lock: a shared one can't be had beside it.
+# Whether NAME's loop lives, holding its lock: a shared one can't be had beside it.
 # Shared, so two tests never see each other as the loop; the loop's own take
 # waits out a test's instant.
-locked() {
+looping() {
     perl -MFcntl=:flock -e 'open(my $f, "<", $ARGV[0]) or exit 1; exit(flock($f, LOCK_SH | LOCK_NB) ? 1 : 0)' \
         "$(loop_file "$1")"
-}
-
-# Whether NAME's loop lives.
-looping() {
-    locked "$1" || old_loop "$1" >/dev/null
-}
-
-# TEMPORARY, for the rollout of the locked loop (2026-11-29): delete, with its
-# uses in looping, pid_of and stop_one, once no mini runs a loop that holds no
-# lock (none answers pgrep -f 'workloads\.sh supervise' with its
-# ~/.config/dots/running/NAME.loop unlocked; ship apply restarts them). Such a
-# loop is known by its command line, which its window trimmer shares, the loop
-# being the older; its child by its name, or for the tunnels, its script.
-old_loop() {
-    ! locked "$1" && pgrep -of "server/workloads.sh supervise $1\$"
-}
-old_child() {
-    case "$1" in
-        tunnels) pgrep -P "$2" -f 'server/tunnels\.sh$' ;;
-        *) pgrep -P "$2" -x "$1" ;;
-    esac
 }
 
 # Print NAME's pid, the child of its live loop (0); 1 while its loop lives
@@ -90,13 +69,8 @@ old_child() {
 # runs it.
 pid_of() {
     local loop='' child=''
-    if locked "$1"; then
-        read -r loop child < "$(loop_file "$1")" || true
-    elif loop="$(pgrep -of "server/workloads.sh supervise $1\$")"; then # (TEMPORARY, old_loop's)
-        child="$(old_child "$1" "$loop" | head -1)" || true
-    else
-        return 2
-    fi
+    looping "$1" || return 2
+    read -r loop child < "$(loop_file "$1")" || true
     [ -n "$child" ] && [ "$(ps -o ppid= -p "$child" 2>/dev/null | tr -d ' ')" = "$loop" ] || return 1
     echo "$child"
 }
@@ -270,19 +244,12 @@ start() {
 # leaves the mini as it is: the loop ends once the workload has, and nothing
 # starts it again but ship start, an update or a reboot.
 stop_one() {
-    local name="$1" waited=0 loops
-    if old_loop "$name" >/dev/null; then
-        # (TEMPORARY, with old_loop: its trimmer shares its command line.)
-        loops="$(pgrep -f "server/workloads.sh supervise $name\$")" || return 0
-    elif locked "$name"; then
-        read -r loops _ < "$(loop_file "$name")" || true
-        [ -n "$loops" ] || { echo "$name: no loop pid in $(loop_file "$name") to stop." >&2; return 1; }
-    else
-        return 0
-    fi
+    local name="$1" waited=0 loop=''
+    looping "$name" || return 0
+    read -r loop _ < "$(loop_file "$name")" || true
+    [ -n "$loop" ] || { echo "$name: no loop pid in $(loop_file "$name") to stop." >&2; return 1; }
     echo "$name: stopping"
-    # shellcheck disable=SC2086
-    kill -TERM $loops 2>/dev/null || true
+    kill -TERM "$loop" 2>/dev/null || true
     while looping "$name"; do
         sleep 1
         waited=$((waited + 1))
