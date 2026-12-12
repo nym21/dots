@@ -166,7 +166,7 @@ case "${1:-}" in
         # Down once the workload has recorded its state since, waiting, none
         # draining. (One from before this line takes it as a wake: it waits
         # it out, as the server's own end takes its tunnels down.)
-        for _ in {1..600}; do
+        while [ "$SECONDS" -lt 60 ]; do
             kill -0 "$2" 2>/dev/null || exit 0
             state="$(recorded)" || exit 0
             if [ "$(stat -f %Fm "$STATE_FILE" 2>/dev/null)" != "$before" ] &&
