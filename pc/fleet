@@ -957,10 +957,13 @@ clear_passwords() {
     done
 }
 
-# The commit BRANCH names, resolved once per run.
+# The commit BRANCH names, resolved once per run. One deadline on the whole
+# call, as every lock grant waits on it: git's http.lowSpeed* limits leave a
+# stalled connect or TLS handshake to run on.
 resolve() {
-    local commit
-    commit="$(git ls-remote https://github.com/bitcoinresearchkit/mono "refs/heads/$1" | cut -f 1)"
+    local commit status=0 url=https://github.com/bitcoinresearchkit/mono
+    commit="$(timeout 30 git ls-remote "$url" "refs/heads/$1" | cut -f 1)" || status=$?
+    [ "$status" -ne 124 ] || echo "git ls-remote $url $1: no answer in 30 s." >&2
     [ -n "$commit" ] && echo "$commit"
 }
 
