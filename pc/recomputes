@@ -1,0 +1,15 @@
+#!/bin/sh
+# recomputes FROM TO: whether bitviewd built at TO recomputes data that FROM's build stored, read from the code: a
+# stored version (a line with `Version::` or `VERSION … =`) changed in the crates' Rust between them, the indexer's
+# format (a re-index from genesis) among them. The one definition: brain's fleet-build/release.mjs builds the servers
+# fat LTO ([profile.release], the build that runs fastest) when it says yes, the iterate profile (thin LTO, the build
+# that links fastest) otherwise, and won't serve FROM and TO together; pc/bitview-dev builds release instead of debug.
+# Exit 0 printing the changed files, one a line; 1 when nothing stored changes; 2 when it can't tell, saying why.
+# MONO (default ~/Developer/mono) is the repository.
+set -eu
+mono=${MONO:-$HOME/Developer/mono}
+[ $# = 2 ] || { echo "usage: recomputes FROM TO" >&2; exit 2; }
+changed=$(git -C "$mono" diff --no-ext-diff --name-only -G'Version::|VERSION.*=' "$1" "$2" -- 'crates/*.rs' \
+    ':(exclude)crates/bitview_client') || { echo "recomputes: git can't compare $1 and $2" >&2; exit 2; }
+[ -n "$changed" ] || exit 1
+echo "$changed"

@@ -31,8 +31,9 @@
 # cached by commit, so the shared checkout's branch and edits don't matter. It
 # is --profile regtest (dev's settings, installed as bitviewd-<sha7>-debug) for
 # a short run, and --profile release (bitviewd-<sha7>-release) when the
-# commit's indexer format differs from the installed build's, since the rebuild
-# from genesis that follows is the long case (the owner, 12-06: a sound change
+# commit recomputes data the installed build stored (pc/recomputes, the one
+# definition release.mjs uses too: a stored version changed, the indexer's
+# format among them), the long case in debug (the owner, 12-06: a sound change
 # with a long rebuild runs --release, a short one the dev build, which compiles
 # faster). The server serves the site embedded in it, the commit's;
 # uncommitted pages are seen through a preview server.
@@ -82,18 +83,17 @@
 #   (exit 2: replaced, another                            replaces whatever runs (nothing it waited for
 #   binary, no record of its H)                           is left to finish); an error (exit 4: stalled,
 #                                                         server not loaded) ends the run, nothing built
-# check SHA --release, or SHA's  any                      replaces it at once: --release continues from
-#   format differs from the                               the same height, a format change rebuilds
-#   installed build's                                     from genesis anyway
+# check SHA --release, or SHA    any                      replaces it at once: --release continues from
+#   recomputes stored data                                the same height, a recompute recomputes
+#   (pc/recomputes)                                       from genesis anyway
 # SHA installed and running      check SHA, no verdict    watched from now, no restart
 # next moved past SHA            check SHA                SHA itself is built and run
 # shared checkout dirty, other   any                      no effect: a build reads only the commit
 #   branch or mid-rebase
 # SHA's format older             any                      held (exit 3), the old server runs on
-# SHA's format differs from      check or run             a release build, from genesis (H = 0)
-#   the installed build's
-# SHA's format is the installed  check or run             the debug build
-#   build's
+# SHA recomputes stored data     check or run             a release build, from genesis (H = 0)
+#   (pc/recomputes)
+# SHA recomputes nothing stored  check or run             the debug build
 # check SHA --release, its       check                    its height H is recorded, then the debug
 #   debug build running                                   server stops (SIGTERM, never -9) and the
 #                                                         release build starts on the same ~/.bitview;
@@ -141,6 +141,7 @@ PATH=/opt/homebrew/bin:$HOME/.cargo/bin:/usr/bin:/bin:/usr/sbin:/sbin
 mono=$HOME/Developer/mono
 bin=$HOME/Developer/dots/pc/bitview-bin
 rust_key=$HOME/Developer/dots/pc/rust-key
+recomputes=$HOME/Developer/dots/pc/recomputes
 dir="$HOME/Library/Application Support/bitviewd"
 link=$dir/bitviewd
 record=$dir/checked.tsv
@@ -221,14 +222,14 @@ older() {
     verdict "$1" held "indexer format $to is older than the $from of the installed $old"
 }
 
-# Whether commit $1 has another indexer format than the installed build: the
-# server then rebuilds ~/.bitview from genesis. (Older is held before this.)
+# Whether commit $1 recomputes data the installed build stored (pc/recomputes),
+# from genesis: long in debug. (Older is held before this.)
 rebuilds() {
     old=$(installed) || return 1
     [ -n "$old" ] || return 1
-    from=$(format "$old") && to=$(format "$1") && [ -n "$from" ] && [ -n "$to" ] ||
-        fail "cannot compare the indexer formats of $old and $1"
-    [ "$to" != "$from" ]
+    MONO=$mono "$recomputes" "$old" "$1" >/dev/null && return 0
+    [ $? = 1 ] || fail "cannot compare the stored versions of $old and $1"
+    return 1
 }
 
 # Builds commit $1 as $2 (debug: --profile regtest, dev's settings; release) or
@@ -314,7 +315,7 @@ restart() {
 
 # Builds, installs and starts commit $1 under one lock, unless it has a
 # verdict, is held, or runs already; the lock ends with the subshell. A release
-# build when the commit's format differs from the installed build's, or when
+# build when the commit recomputes stored data (rebuilds), or when
 # --release asked for it (want): that one swaps a debug run of the commit, and
 # nothing else swaps a release run.
 start() (
