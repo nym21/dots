@@ -72,25 +72,31 @@ pid=''
 while [ $# -gt 0 ]; do [ "$1" != -p ] || pid="$2"; shift; done
 printf 'p%s\nf3\nn127.0.0.1:%s\n' "$pid" $((20000 + pid % 1000))
 EOF
-# workloads.sh pid: the servers, both the stand-in Bitview, run unless
-# $TMP/down exists, the workload while it does.
+# A stand-in bitcoind, its pid in $TMP/bitcoind.
+sleep 600 &
+bitcoind=$!
+echo "$bitcoind" > "$TMP/bitcoind"
+# workloads.sh pid: the servers, Bitcoin Core while its stand-in lives, run
+# unless $TMP/down exists, the workload while it does.
 cat > "$TMP/server/workloads.sh" <<EOF
 #!/bin/bash
+[ "\$2" = tunnels ] || [ ! -e "$TMP/down" ] || exit 2
 case "\$2" in
     tunnels) exec /usr/bin/pgrep -f "$TMP/server/tunnels\\.sh\$" ;;
-    *) [ ! -e "$TMP/down" ] || exit 2; echo $bitviewd ;;
+    bitcoind) kill -0 "\$(cat "$TMP/bitcoind")" 2>/dev/null || exit 2; cat "$TMP/bitcoind" ;;
+    *) echo $bitviewd ;;
 esac
 EOF
 # Only the stand-ins: this Mac's own cloudflared is not the test's.
 printf '#!/bin/bash\nexec /usr/bin/pkill -f "%s/bin/cloudflared"\n' "$TMP" > "$TMP/bin/pkill"
-printf '#!/bin/bash\necho %s\n' "'{\"Self\":{\"DNSName\":\"m4-1.tail.ts.net.\"}}'" > "$TMP/bin/tailscale"
+printf '#!/bin/bash\necho >> %s/asked\necho %s\n' "$TMP" "'{\"Self\":{\"DNSName\":\"m4-1.tail.ts.net.\"}}'" > "$TMP/bin/tailscale"
 mkdir -p "$TMP/tmp"
 printf '#!/bin/bash\necho %s/\n' "$TMP/tmp" > "$TMP/bin/getconf"
 chmod +x "$TMP"/bin/* "$TMP"/server/*.sh
 export HOME="$TMP/home" PATH="$TMP/bin:$PATH"
 script="$TMP/server/tunnels.sh"
 log="$HOME/Library/Logs/dots/tunnels.log"
-ON_EXIT='kill "$workload" 2>/dev/null; wait "$workload" 2>/dev/null; kill -CONT "$bitviewd"; kill "$bitviewd"'
+ON_EXIT='kill "$workload" 2>/dev/null; wait "$workload" 2>/dev/null; kill -CONT "$bitviewd"; kill "$bitviewd" "$(cat "$TMP/bitcoind")" 2>/dev/null'
 
 tokens() {
     printf '%s\n' "$@"
@@ -176,6 +182,16 @@ check "a hung Bitview takes them down within 3 seconds" until_true grep -q "tunn
 check "(in time)" [ $((SECONDS - hung)) -le 3 ]
 kill -CONT "$bitviewd"
 check "they serve again once it answers" until_true eval '[ "$(ready_count)" -eq 1 ]'
+kill "$bitcoind"
+wait "$bitcoind" 2>/dev/null
+check "bitcoind ending while bitviewd runs takes them down" until_true grep -q "tunnels down: bitcoind or bitviewd ended" "$log"
+sleep 600 &
+bitcoind=$!
+echo "$bitcoind" > "$TMP/bitcoind"
+check "they serve again with a new one" until_true eval '[ "$(ready_count)" -eq 1 ]'
+rm -f "$TMP/asked"
+check "note logs who stopped a server" eval '"$script" note bitviewd stop: test && tail -1 "$log" | grep -q " bitviewd stop: test$"'
+check "without asking the tailnet" [ ! -e "$TMP/asked" ]
 
 check "set to nothing" eval '"$script" set < /dev/null'
 kill -9 "$workload"

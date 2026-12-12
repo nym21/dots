@@ -307,11 +307,20 @@ lost, or draining.
 Core and Bitview run, Bitview answers, and it has
 reached Bitcoin Core's tip (`blocks_behind` in `/api/server/sync`; a version
 without it counts as at the tip), so a restarting node gets no public traffic.
-While a backend is down, it takes the tunnels down and waits until the node
-serves again. A `cloudflared` that exits starts again 10 seconds later, alone,
+A tunnel is never connected in front of a Bitview that does not answer.
+`ship stop` and `ship install` take the tunnels down before they stop Bitcoin
+Core or Bitview (`tunnels.sh down PID`), the tunnels' last requests done, and a
+server's supervisor tells them the moment it ends, as in a crash or `kill -9`.
+Each second while serving, whatever else it waits for, `tunnels.sh` also
+checks, starting no process, that `bitcoind` and `bitviewd` are the processes
+the tunnels started with and that Bitview answers `/health` within a second,
+so a hung one takes them down within about two seconds. Each way, every tunnel
+goes down at once, and they come back only once the node serves again, as
+above. A stop takes along a tunnels workload running an older `tunnels.sh`,
+which may not take `down`. A `cloudflared` that exits starts again 10 seconds later, alone,
 the other tunnels serving on, and any running when `tunnels.sh` starts, left by
 one killed before it could stop them, are stopped first. `ship install` and
-`ship apply` restart the tunnels when Bitview changes version and when they
+`ship apply` restart Bitview when it changes version, the tunnels when they
 run an older `cloudflared` than the one installed or `tunnels.sh` as it was
 before it changed, and the whole node when
 Bitcoin Core runs an older binary than the one Homebrew installed, so its
@@ -320,10 +329,14 @@ upgrades take effect in `fleet`'s order, not at the next reboot. `ship apply
 tunnels off it first.
 
 Every change of a tunnel's state goes to `~/Library/Logs/dots/tunnels.log`,
-never trimmed, a line each, `TIME MINI TUNNEL connected|lost`, in UTC to the
-second; `TUNNEL` is `*` when `tunnels.sh` starts, as what the mini held before
+cut to its last 10,000 lines as `tunnels.sh` starts, a line each, `TIME MINI
+TUNNEL connected|lost`, in UTC to the second; `TUNNEL` is `*` when `tunnels.sh` starts, as what the mini held before
 is unknown then, dated by the state the last run left, when it ended without
-stopping, as in a power loss, so the loss shows when it happened. `fleet log`
+stopping, as in a power loss, so the loss shows when it happened. Beside them
+go why the tunnels went down (`tunnels down: WHY`), each stop and start of
+Bitcoin Core or Bitview with who asked and why (`bitviewd stop: fleet update;
+ship apply`, from `SHIP_WHY`, which `fleet`, a release and a lock's run set,
+else `by hand`), and each exit no stop asked for with its status. `fleet log`
 merges the minis' logs.
 
 While serving, `tunnels.sh` checks every minute that Bitview is at the tip. One

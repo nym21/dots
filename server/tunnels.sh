@@ -17,7 +17,7 @@ set -euo pipefail
 # again), each minute once all is steady, and at once when woken or when a
 # cloudflared ends.
 # A tunnel is never connected in front of a Bitview that does not answer: while
-# serving, it takes every tunnel down at once when a supervisor says its server
+# serving, it takes every tunnel down at once when told bitcoind or bitviewd
 # stops or ended (down), and, each second whatever else it waits for, with no
 # process started, when bitcoind or bitviewd is no longer the process the
 # tunnels started with, or Bitview leaves /health unanswered for a second, as
@@ -182,7 +182,9 @@ case "${1:-}" in
         shift
         [ "$#" -gt 0 ] || usage
         mkdir -p "${LOG%/*}"
-        self="$(own_name)"
+        # (Not own_name: no tailnet lookup on a server's start and stop. fleet
+        # log names each line by the server it read it from.)
+        self="${HOSTNAME%%.*}"
         log "$@"
         exit 0
         ;;
@@ -508,15 +510,13 @@ why=''
 # Whether the tunnels may serve on, at no process cost, so asked each second:
 # no supervisor said its server stops, the servers they started with still
 # run, and Bitview answers. If not, why says why.
-# shellcheck disable=SC2086 # BACKENDS: the two pids, apart
 sound() {
-    if [ -n "$held" ]; then
-        why="process $held stops or ended, its supervisor says"
-    elif ! kill -0 $BACKENDS 2>/dev/null; then
-        why="bitcoind or bitviewd ended"
-    elif ! answers; then
-        why="Bitview left /health unanswered for a second"
-    fi
+    local pid
+    [ -z "$held" ] || why="process $held stops or ended (down)"
+    for pid in $BACKENDS; do
+        [ -n "$why" ] || kill -0 "$pid" 2>/dev/null || why="bitcoind or bitviewd ended"
+    done
+    [ -n "$why" ] || answers || why="Bitview left /health unanswered for a second"
     [ -z "$why" ]
 }
 

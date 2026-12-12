@@ -10,8 +10,8 @@ set -euo pipefail
 # says so. Only the tunnels start again, 10 seconds later, as each of their
 # cloudflareds does on its own. The workloads start again at boot,
 # after rex.sh restarts the Rex server, and on ship start. Before bitcoind or
-# bitviewd stops, its supervisor takes the tunnels down, their last requests
-# done, and the moment one ends, it tells them (tunnels.sh down). Each stop
+# bitviewd stops, stop takes the tunnels down, their last requests done, and
+# the moment one ends, its supervisor tells them (tunnels.sh down). Each stop
 # and start is logged in tunnels.log with who asked and why, ship's caller
 # (SHIP_WHY), and each exit no stop asked for with its status.
 #
@@ -23,6 +23,8 @@ set -euo pipefail
 #                                 one definition of "running": exit 0 when it
 #                                 runs, 1 when its loop will start it again (the
 #                                 tunnels' 10 seconds), 2 when nothing runs it
+#   workloads.sh stale NAME       exit 0 when NAME runs a script older than
+#                                 its file, as after a pull
 #
 # NAMEs are bitcoind, bitviewd, and tunnels.
 
@@ -33,7 +35,7 @@ export PATH="$HOME/.cargo/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/
 source "$SERVER_DIR/crate.sh"
 
 usage() {
-    echo "Usage: $0 start | stop [bitcoind | bitviewd | tunnels]... | boot | pid NAME" >&2
+    echo "Usage: $0 start | stop [bitcoind | bitviewd | tunnels]... | boot | pid NAME | stale NAME" >&2
     exit 1
 }
 
@@ -88,7 +90,8 @@ note() {
 
 # Take the tunnels down for server workload $1, run as PID $2, which stops or
 # ended: once its tunnels are down, while it still runs. Never for the tunnels
-# themselves.
+# themselves. Run by stop, not the workload's supervisor, so one started with
+# an older workloads.sh is covered too.
 tunnels_down() {
     [ "$1" != tunnels ] && [ -n "$2" ] || return 0
     "$SERVER_DIR/tunnels.sh" down "$2" || echo "$1: its tunnels did not confirm they are down; it goes on." >&2
@@ -166,8 +169,7 @@ supervise() {
     "$SERVER_DIR/workloads.sh" trim "$name" 9>&- &
     trimmer=$!
     trap 'kill "$trimmer" 2>/dev/null || true' EXIT
-    # The tunnels go down first, while the server still answers.
-    trap 'stopping=1; tunnels_down "$name" "$pid"; kill -TERM "$pid" 2>/dev/null || true' TERM INT HUP
+    trap 'stopping=1; kill -TERM "$pid" 2>/dev/null || true' TERM INT HUP
     while :; do
         if [ "$name" = bitviewd ]; then
             build_record bitviewd > "$RUNNING_DIR/bitviewd" || true
@@ -283,6 +285,8 @@ stop_one() {
     [ -n "$loop" ] || { echo "$name: no loop pid in $(loop_file "$name") to stop." >&2; return 1; }
     echo "$name: stopping"
     note "$name" stop
+    # The tunnels go down first, while the server still answers.
+    tunnels_down "$name" "$(pid_of "$name" || true)"
     kill -TERM "$loop" 2>/dev/null || true
     while looping "$name"; do
         sleep 1
@@ -298,11 +302,27 @@ stop_one() {
     echo "  stopped after ${waited}s"
 }
 
+# Whether workload $1 started before its script last changed, as a pull does:
+# bash keeps running the script it started with.
+stale() {
+    local pid
+    pid="$(pid_of "$1")" || return 1
+    [ "$(stat -f %m "$SERVER_DIR/$(script "$1")")" -gt \
+        "$(LC_ALL=C date -j -f '%a %b %d %T %Y' "$(LC_ALL=C ps -o lstart= -p "$pid" | xargs)" +%s)" ]
+}
+
 stop() {
     local names="${*:-bitcoind bitviewd tunnels}" name
     for name in $names; do
         script "$name" >/dev/null
     done
+    # A server's stop takes along tunnels running an older tunnels.sh, which
+    # may not take down (tunnels_down) and would serve on in front of it; the
+    # next start starts them, as it does the server.
+    case " $names " in
+        *" tunnels "*) ;;
+        *) ! stale tunnels || names="$names tunnels" ;;
+    esac
     # The tunnels first, so no traffic reaches a stopping server, Bitcoin Core
     # last.
     for name in tunnels bitviewd bitcoind; do
@@ -344,6 +364,11 @@ case "${1:-}" in
         [ "$#" -eq 2 ] || usage
         script "$2" >/dev/null
         pid_of "$2"
+        ;;
+    stale)
+        [ "$#" -eq 2 ] || usage
+        script "$2" >/dev/null
+        stale "$2"
         ;;
     trim)
         [ "$#" -eq 2 ] || usage
