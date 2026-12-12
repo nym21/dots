@@ -16,6 +16,13 @@ set -euo pipefail
 # the servers, a tunnel it runs is not ready, or one drains or waits to start
 # again), each minute once all is steady, and at once when woken or when a
 # cloudflared ends.
+# A tunnel is never connected in front of a Bitview that does not answer: while
+# serving, it takes every tunnel down at once when told bitcoind or bitviewd
+# stops or ended (down), and, each second whatever else it waits for, with no
+# process started, when bitcoind or bitviewd is no longer the process the
+# tunnels started with, or Bitview leaves /health unanswered for a second, as
+# when hung; they serve again only through the start above. Each time, it logs
+# why, as it logs each workload's stop and start, who asked and why (note).
 #
 #   tunnels.sh set NAME...   take NAME..., their tokens on input as NAME TOKEN
 #                            lines, as this mini's tunnels, and return once the
@@ -27,10 +34,20 @@ set -euo pipefail
 #                            servers, and each tunnel's state: ready (connected,
 #                            Bitview answering), lost, or draining, as
 #                            the workload finds them when asked
-#   tunnels.sh wake          have the workload look again at once, as when a
-#                            server it routes to ended
+#   tunnels.sh down PID      take every tunnel down at once, as PID, bitcoind
+#                            or bitviewd, stops or ended, and keep them down
+#                            while it lives; while it lives, return once they
+#                            are down, their last requests done, as it may stop
+#                            then
+#   tunnels.sh up PID        cancel down PID, as when its stop was interrupted
+#                            before it stopped PID: they serve again through
+#                            the start above
+#   tunnels.sh note WORDS... log WORDS, as who stops or starts a workload and why
 
 SERVER_DIR="$(cd "$(dirname "$0")" && pwd)"
+# The port Bitview listens on, where the tunnels route (another for the tests'
+# stand-in).
+PORT="${BITVIEW_PORT:-3110}"
 TOKEN_FILE="$SERVER_DIR/.tokens"
 STATE_FILE="$HOME/.config/dots/running/tunnels"
 # A line written here wakes the workload; the pipe keeps it until read, so
@@ -49,7 +66,7 @@ LOG="$HOME/Library/Logs/dots/tunnels.log"
 OLD_PID_FILE="$HOME/.config/dots/running/tunnels.pid"
 
 usage() {
-    echo "Usage: $0 [set NAME... | state | wake]" >&2
+    echo "Usage: $0 [set NAME... | state | down PID | note WORDS...]" >&2
     exit 1
 }
 
@@ -88,6 +105,22 @@ fresh_state() {
 
 names() {
     awk '!/^#/ && NF { print $1 }' "$TOKEN_FILE" 2>/dev/null || true
+}
+
+# This mini's name on the tailnet, as fleet names it; nothing while tailscaled
+# does not know it yet, as at boot.
+own_name() {
+    tailscale status --json 2>/dev/null | jq -r '.Self.DNSName // "" | split(".")[0] // empty' 2>/dev/null || true
+}
+
+# Log WORDS as TIME MINI WORDS, at the epoch second WHEN, or now when empty.
+log_at() {
+    local when="${1:-$(date +%s)}"
+    shift
+    printf '%s %s %s\n' "$(date -u -r "$when" +%Y-%m-%dT%H:%M:%SZ)" "${self:-?}" "$*" >> "$LOG"
+}
+log() {
+    log_at '' "$@"
 }
 
 # The metrics port cloudflared PID listens on, and whether the one at PORT is
@@ -129,8 +162,46 @@ case "${1:-}" in
         exit 0
         ;;
     wake)
+        # TEMPORARY: a supervisor started by a workloads.sh from before down
+        # wakes the tunnels as its server ends. Delete once every mini's
+        # supervisors run one that sends down (restarted since the rollout).
         [ "$#" -eq 1 ] || usage
         wake
+        exit 0
+        ;;
+    up)
+        [ "$#" -eq 2 ] || usage
+        [ ! -p "$WAKE" ] || printf 'up %s\n' "$2" 1<>"$WAKE"
+        exit 0
+        ;;
+    down)
+        [ "$#" -eq 2 ] || usage
+        [ -p "$WAKE" ] && runs || exit 0
+        before="$(stat -f %Fm "$STATE_FILE" 2>/dev/null || true)"
+        printf 'down %s\n' "$2" 1<>"$WAKE"
+        # Down once the workload has recorded its state since, waiting, none
+        # draining. (One from before this line takes it as a wake: it waits
+        # it out, as the server's own end takes its tunnels down.)
+        while [ "$SECONDS" -lt 60 ]; do
+            kill -0 "$2" 2>/dev/null || exit 0
+            state="$(recorded)" || exit 0
+            if [ "$(stat -f %Fm "$STATE_FILE" 2>/dev/null)" != "$before" ] &&
+                grep -qx waiting <<< "$state" && ! grep -q ' draining$' <<< "$state"; then
+                exit 0
+            fi
+            sleep 0.1
+        done
+        echo "$SERVER_DIR/tunnels.sh: the tunnels were not down within a minute of down $2." >&2
+        exit 1
+        ;;
+    note)
+        shift
+        [ "$#" -gt 0 ] || usage
+        mkdir -p "${LOG%/*}"
+        # (Not own_name: no tailnet lookup on a server's start and stop. fleet
+        # log names each line by the server it read it from.)
+        self="${HOSTNAME%%.*}"
+        log "$@"
         exit 0
         ;;
     set)
@@ -199,20 +270,31 @@ command -v cloudflared >/dev/null || {
     exit 1
 }
 
-backends_running() {
-    runs bitcoind && runs bitviewd
+# The pids of bitcoind and bitviewd as their supervisors run them; fails
+# while either does not run.
+backends() {
+    local bitcoind bitviewd
+    bitcoind="$("$SERVER_DIR/workloads.sh" pid bitcoind)" &&
+        bitviewd="$("$SERVER_DIR/workloads.sh" pid bitviewd)" &&
+        echo "$bitcoind $bitviewd"
 }
 
-# Whether Bitview answers, on the port the tunnels route to.
-answering() {
-    curl -sf -m 2 -o /dev/null http://127.0.0.1:3110/
+# Whether Bitview answers /health with a success within a second, asked with
+# no process started, so it can be asked each second: a connect alone
+# succeeds against a hung server, whose kernel still takes connections.
+answers() {
+    local status=''
+    { exec 4<>"/dev/tcp/127.0.0.1/$PORT"; } 2>/dev/null || return 1
+    { printf 'GET /health HTTP/1.0\r\n\r\n' >&4 && read -r -t 1 -u 4 _ status _; } 2>/dev/null || true
+    exec 4<&-
+    [[ $status == 2?? ]]
 }
 
 # The tunnels send public traffic here as soon as they connect, so they start
 # only once Bitview answers and has reached Bitcoin Core's tip.
 at_tip() {
     local response body
-    response="$(curl -s -m 5 -w '\n%{http_code}' http://127.0.0.1:3110/api/server/sync)" || return 1
+    response="$(curl -s -m 5 -w '\n%{http_code}' "http://127.0.0.1:$PORT/api/server/sync")" || return 1
     body="${response%$'\n'*}"
     case "${response##*$'\n'}" in
         2*)
@@ -248,7 +330,7 @@ start_tunnel() {
     # --log-directory keeps its own messages past a restart, in cloudflared.log
     # there, which it cuts at 1 MB, keeping 5 older ones. (--logfile has no limit.)
     cloudflared tunnel --log-directory "${LOG%/*}/cloudflared-${NAMES[$1]}" run --protocol http2 \
-        --url http://localhost:3110 --token-file <(printf '%s' "${TOKENS[$1]}") 3<&- &
+        --url "http://localhost:$PORT" --token-file <(printf '%s' "${TOKENS[$1]}") 3<&- &
     PIDS[$1]=$!
     unset "PORTS[$1]" "EXITED[$1]"
 }
@@ -307,7 +389,7 @@ steady=''
 record_state() {
     local index now=' ' name up=''
     steady="$serving"
-    [ -z "$serving" ] || ! answering || up=1
+    [ -z "$serving" ] || ! answers || up=1
     {
         if [ -n "$serving" ]; then echo serving; else echo waiting; fi
         for index in "${!NAMES[@]}"; do
@@ -333,11 +415,6 @@ record_state() {
         case "$now" in *" $name "*) ;; *) log "$name" lost ;; esac
     done
     connected="$now"
-}
-
-# Log TUNNEL's STATE, now, or at the epoch second WHEN.
-log() {
-    printf '%s %s %s %s\n' "$(date -u -r "${3:-$(date +%s)}" +%Y-%m-%dT%H:%M:%SZ)" "${self:-?}" "$1" "$2" >> "$LOG"
 }
 
 # Whether every tunnel's cloudflared still runs.
@@ -383,8 +460,7 @@ cleanup() {
 self=''
 find_own() {
     local index
-    [ -n "$self" ] || self="$(tailscale status --json 2>/dev/null |
-        jq -r '.Self.DNSName // "" | split(".")[0] // empty' 2>/dev/null)" || self=''
+    [ -n "$self" ] || self="$(own_name)"
     OWN=''
     [ -n "$self" ] || return 0
     for index in "${!NAMES[@]}"; do
@@ -413,7 +489,7 @@ if grep -qxE 'serving|waiting' "$STATE_FILE" 2>/dev/null; then
 fi
 rm -f "$OLD_PID_FILE" # (TEMPORARY, with OLD_PID_FILE.)
 find_own
-log '*' lost "$lost_at"
+log_at "$lost_at" '*' lost
 trap cleanup EXIT
 # Noted, and acted on after the read in the loop: bash 3.2 times read -t with
 # an alarm, which, when a trap exits mid-read, fires during cleanup and spins.
@@ -439,22 +515,48 @@ serving=''
 applied=''
 waiting=''
 OWN=''
+# While serving: the pids of bitcoind and bitviewd the tunnels started with.
+BACKENDS=''
+# The pid a supervisor said stops or ended (down), which keeps the tunnels down
+# while it lives.
+held=''
+# Why the tunnels go down now, while serving: empty while all is well.
+why=''
+
+# Whether the tunnels may serve on, at no process cost, so asked each second:
+# no supervisor said its server stops, the servers they started with still
+# run, and Bitview answers. If not, why says why.
+sound() {
+    local pid
+    [ -z "$held" ] || why="process $held stops or ended (down)"
+    for pid in $BACKENDS; do
+        [ -n "$why" ] || kill -0 "$pid" 2>/dev/null || why="bitcoind or bitviewd ended"
+    done
+    [ -n "$why" ] || answers || why="Bitview left /health unanswered for a second"
+    [ -z "$why" ]
+}
+
 while :; do
     tokens="$(cat "$TOKEN_FILE" 2>/dev/null || true)"
     if [ "$tokens" != "$applied" ]; then
         apply_tokens "$tokens"
         applied="$tokens"
     fi
-    if ! backends_running; then
-        if [ -n "$serving" ]; then
-            echo "bitcoind or bitviewd is down; the tunnels wait for it." >&2
-            for index in "${!NAMES[@]}"; do
-                stop_tunnel "$index"
-            done
-            serving=''
-        fi
+    # Each look also asks their supervisors, which sees a server restarted
+    # or left without its supervisor.
+    if [ -n "$serving" ] && [ -z "$why" ] && sound && [ "$(backends || true)" != "$BACKENDS" ]; then
+        why="bitcoind or bitviewd is not the process the tunnels started with"
+    fi
+    if [ -n "$why" ]; then
+        echo "The tunnels go down: $why." >&2
+        log tunnels down: "$why"
+        for index in "${!NAMES[@]}"; do
+            stop_tunnel "$index"
+        done
+        serving='' why=''
     elif [ -z "$serving" ]; then
-        if answering && at_tip; then
+        [ -z "$held" ] || kill -0 "$held" 2>/dev/null || held=''
+        if [ -z "$held" ] && BACKENDS="$(backends)" && answers && at_tip; then
             serving=1 waiting='' behind_since='' checked=$SECONDS
             for index in "${!NAMES[@]}"; do
                 start_tunnel "$index"
@@ -496,14 +598,24 @@ while :; do
     reap
     record_state
     # A second while something changes, a minute once steady, cut short by a
-    # line on the pipe (set, state, a server ending) or a cloudflared ending,
-    # looked for each second with kill -0, which starts no process.
+    # line on the pipe (set, state, down) or a cloudflared ending, or, while
+    # serving, by what sound finds, each looked for each second at no process
+    # cost.
     if [ -n "$steady" ]; then pause=$CHECK_EVERY; else pause=1; fi
     while [ "$pause" -gt 0 ] && cloudflareds_run; do
+        line=''
         woken=''
-        read -r -t 1 -u 3 _ && woken=1
+        read -r -t 1 -u 3 line && woken=1
         [ -z "$stop" ] || exit "$stop"
+        case "$line" in
+            down\ *) held="${line#down }" ;;
+            "up $held") held='' ;;
+        esac
         [ -z "$woken" ] || break
+        if [ -n "$serving" ] && ! sound; then
+            [ -z "$stop" ] || exit "$stop"
+            break
+        fi
         pause=$((pause - 1))
     done
 done

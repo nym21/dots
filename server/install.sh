@@ -86,29 +86,20 @@ binary_stale() {
     return 1
 }
 
-# Whether the tunnels workload started before tunnels.sh last changed, as a
-# pull does: bash keeps running the script it started with.
-script_stale() {
-    local pid
-    pid="$("$SERVER_DIR/workloads.sh" pid tunnels)" || return 1
-    [ "$(stat -f %m "$SERVER_DIR/tunnels.sh")" -gt \
-        "$(LC_ALL=C date -j -f '%a %b %d %T %Y' "$(LC_ALL=C ps -o lstart= -p "$pid" | xargs)" +%s)" ]
-}
-
-# The tunnels stop before a server restarts, so no traffic reaches it
-# meanwhile.
+# A server's stop takes the tunnels down first, and they come
+# back once it answers again (tunnels.sh).
 restart=''
 if stale bitviewd; then
-    restart="$restart tunnels bitviewd"
+    restart="$restart bitviewd"
 fi
 # Only the tunnels workload runs cloudflared on a mini.
 # shellcheck disable=SC2046
-if "$SERVER_DIR/workloads.sh" pid tunnels >/dev/null && { binary_stale cloudflared $(pgrep -x cloudflared) || script_stale; }; then
+if "$SERVER_DIR/workloads.sh" pid tunnels >/dev/null && { binary_stale cloudflared $(pgrep -x cloudflared) || "$SERVER_DIR/workloads.sh" stale tunnels; }; then
     restart="$restart tunnels"
 fi
 # Everything else needs Bitcoin Core, so it all stops with it.
 if bitcoind="$("$SERVER_DIR/workloads.sh" pid bitcoind)" && binary_stale bitcoind "$bitcoind"; then
-    restart="$restart tunnels bitviewd bitcoind"
+    restart="$restart bitviewd bitcoind"
 fi
 if [ "$step" = pending ]; then
     # shellcheck disable=SC2086 # one line, the names apart

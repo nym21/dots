@@ -105,8 +105,9 @@ install_crate() {
 
 # install_binary FILE REV moves FILE, a bitviewd built elsewhere from commit
 # REV, into the place of the installed build, as a release does, with the
-# records a build of it here would have left. Bitview and its tunnels stop
-# first, their requests finished, then start.
+# records a build of it here would have left. Bitview stops first, its
+# tunnels down before it, their requests finished (tunnels.sh down), then
+# starts, and they come back once it answers.
 install_binary() {
     local file="$1" rev="$2" version build mode records
     # The version it says it is, read before anything stops, so a file this
@@ -120,7 +121,7 @@ install_binary() {
     # As cargo would list it.
     build="bitviewd $version (git+$REPOSITORY?rev=$rev#$rev)"
     read -r mode _ < "$MODE_FILE"
-    "$SERVER_DIR/workloads.sh" stop tunnels bitviewd
+    "$SERVER_DIR/workloads.sh" stop bitviewd
     mv -f "$file" "$HOME/.cargo/bin/bitviewd"
     echo "$mode $rev" > "$MODE_FILE"
     # cargo's two records, .crates.toml last: its commit is what a start
