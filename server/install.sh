@@ -95,11 +95,11 @@ script_stale() {
         "$(LC_ALL=C date -j -f '%a %b %d %T %Y' "$(LC_ALL=C ps -o lstart= -p "$pid" | xargs)" +%s)" ]
 }
 
-# The tunnels stop before a server restarts, so no traffic reaches it
-# meanwhile.
+# A server's supervisor takes the tunnels down before it stops, and they come
+# back once it answers again (tunnels.sh).
 restart=''
 if stale bitviewd; then
-    restart="$restart tunnels bitviewd"
+    restart="$restart bitviewd"
 fi
 # Only the tunnels workload runs cloudflared on a mini.
 # shellcheck disable=SC2046
@@ -108,7 +108,7 @@ if "$SERVER_DIR/workloads.sh" pid tunnels >/dev/null && { binary_stale cloudflar
 fi
 # Everything else needs Bitcoin Core, so it all stops with it.
 if bitcoind="$("$SERVER_DIR/workloads.sh" pid bitcoind)" && binary_stale bitcoind "$bitcoind"; then
-    restart="$restart tunnels bitviewd bitcoind"
+    restart="$restart bitviewd bitcoind"
 fi
 if [ "$step" = pending ]; then
     # shellcheck disable=SC2086 # one line, the names apart

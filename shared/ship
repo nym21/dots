@@ -43,6 +43,10 @@ esac
 
 command="${1:-}"
 [ "$#" -eq 0 ] || shift
+# Who asks and why, which tunnels.log keeps with each workload's stop and
+# start: the caller's own (fleet, a release, a lock's run), else by hand and
+# from where; then this command.
+export SHIP_WHY="${SHIP_WHY:-by hand${SSH_CLIENT:+ from ${SSH_CLIENT%% *}}}; ship $command${*:+ $*}"
 case "$ROLE:$command" in
     *:update) exec "$DOTS_DIR/shared/update.sh" "$@" ;;
     *:clean) exec "$DOTS_DIR/shared/clean.sh" "$@" ;;

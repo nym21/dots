@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # server/tunnels.sh: the workload taking its token file, set's leave and join,
 # while serving and while waiting, one tunnel's crash, a stray cloudflared
-# reaped, a start after a crash, and the transition log, with a
-# stand-in cloudflared that only waits, and once told to stop, ends half a
-# second later, as one finishing its last requests, and fakes for what else it
-# asks of the mini.
+# reaped, down and a hung Bitview, a start after a crash, and the transition
+# log, with a stand-in cloudflared that only waits, and once told to stop,
+# ends half a second later, as one finishing its last requests, a stand-in
+# Bitview answering 200 to each request, and fakes for what else it asks of
+# the mini.
 # shellcheck disable=SC2016,SC2034,SC2086 # ON_EXIT, expanded when it runs; the list counted by its words
 source "$(dirname "$0")/lib.sh"
 if ! command -v cc >/dev/null; then
@@ -28,6 +29,36 @@ int main(void) {
 }
 EOF
 cc -o "$TMP/bin/cloudflared" "$TMP/cloudflared.c"
+# Listens on a port of its choosing, which it prints.
+cat > "$TMP/bitviewd.c" <<'EOF'
+#include <netinet/in.h>
+#include <stdio.h>
+#include <sys/socket.h>
+#include <unistd.h>
+int main(void) {
+    struct sockaddr_in address = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+    socklen_t length = sizeof address;
+    char request[1024];
+    int listener = socket(AF_INET, SOCK_STREAM, 0), connection;
+    bind(listener, (struct sockaddr *)&address, length);
+    listen(listener, 16);
+    getsockname(listener, (struct sockaddr *)&address, &length);
+    printf("%d\n", ntohs(address.sin_port));
+    fflush(stdout);
+    while ((connection = accept(listener, 0, 0)) >= 0) {
+        read(connection, request, sizeof request);
+        write(connection, "HTTP/1.0 200 OK\r\n\r\n", 19);
+        close(connection);
+    }
+    return 1;
+}
+EOF
+cc -o "$TMP/bitviewd" "$TMP/bitviewd.c"
+"$TMP/bitviewd" > "$TMP/port" &
+bitviewd=$!
+until [ -s "$TMP/port" ]; do sleep 0.1; done
+BITVIEW_PORT="$(cat "$TMP/port")"
+export BITVIEW_PORT
 cat > "$TMP/bin/curl" <<'EOF'
 #!/bin/bash
 case "${*: -1}" in
@@ -41,13 +72,13 @@ pid=''
 while [ $# -gt 0 ]; do [ "$1" != -p ] || pid="$2"; shift; done
 printf 'p%s\nf3\nn127.0.0.1:%s\n' "$pid" $((20000 + pid % 1000))
 EOF
-# workloads.sh pid: the servers run unless $TMP/down exists, the workload
-# while it does.
+# workloads.sh pid: the servers, both the stand-in Bitview, run unless
+# $TMP/down exists, the workload while it does.
 cat > "$TMP/server/workloads.sh" <<EOF
 #!/bin/bash
 case "\$2" in
     tunnels) exec /usr/bin/pgrep -f "$TMP/server/tunnels\\.sh\$" ;;
-    *) [ ! -e "$TMP/down" ] || exit 2; echo 1 ;;
+    *) [ ! -e "$TMP/down" ] || exit 2; echo $bitviewd ;;
 esac
 EOF
 # Only the stand-ins: this Mac's own cloudflared is not the test's.
@@ -59,7 +90,7 @@ chmod +x "$TMP"/bin/* "$TMP"/server/*.sh
 export HOME="$TMP/home" PATH="$TMP/bin:$PATH"
 script="$TMP/server/tunnels.sh"
 log="$HOME/Library/Logs/dots/tunnels.log"
-ON_EXIT='kill "$workload" 2>/dev/null; wait "$workload" 2>/dev/null'
+ON_EXIT='kill "$workload" 2>/dev/null; wait "$workload" 2>/dev/null; kill -CONT "$bitviewd"; kill "$bitviewd"'
 
 tokens() {
     printf '%s\n' "$@"
@@ -129,6 +160,22 @@ check "with a server down, it waits" until_true eval '"$script" state | grep -qx
 check "set returns once a drop is taken while waiting" eval 'tokens "m4-1 tok-own" | "$script" set m4-1 2>/dev/null'
 check "which it has taken by then" [ "$("$script" state | tail -n +3 | xargs)" = "m4-1 lost" ]
 rm "$TMP/down"
+
+until_true eval '[ "$(ready_count)" -eq 1 ]'
+sleep 60 &
+stopping=$!
+check "down returns once the tunnels are down, while the server it names runs" eval '"$script" down "$stopping" && "$script" state | grep -qx waiting'
+check "and the log says why" grep -q " m4-1 tunnels down: process $stopping stops" "$log"
+sleep 2
+check "they stay down while it runs" eval '"$script" state | grep -qx waiting'
+kill "$stopping"
+check "and serve again once it ended" until_true eval '[ "$(ready_count)" -eq 1 ]'
+kill -STOP "$bitviewd"
+hung=$SECONDS
+check "a hung Bitview takes them down within 3 seconds" until_true grep -q "tunnels down: Bitview left /health unanswered" "$log"
+check "(in time)" [ $((SECONDS - hung)) -le 3 ]
+kill -CONT "$bitviewd"
+check "they serve again once it answers" until_true eval '[ "$(ready_count)" -eq 1 ]'
 
 check "set to nothing" eval '"$script" set < /dev/null'
 kill -9 "$workload"

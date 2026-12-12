@@ -9,7 +9,7 @@ eval "$(sed -n '/^check_password() {/,/^}/p; /^detach() {/,/^}/p;
     /^update_macos() {/,/^}/p; /^update_tailscaled() {/,/^}/p' "$fleet")"
 work="$TMP/work" STATE_DIR="$TMP/state"
 mkdir -p "$work"
-server_user=mini ready_timeout=43200 fetch_timeout=3600 incomplete=''
+server_user=mini ready_timeout=43200 fetch_timeout=3600 incomplete='' command=update
 SHIP=ship JOB=job TAILSCALE_SH=tailscale.sh MACOS_UPDATE=macos-update.sh PASSWORD='~/pw'
 calls="$TMP/calls"
 # (The hold gate, which detach passes, has its own rows below.)
@@ -107,7 +107,7 @@ echo cf2 > "$SIM/cf_version"
 check "fleet update leaves Bitview as installed, updating the rest (cloudflared)" eval \
     'sim_fleet update && sim_final "m4-1 m6-1" N0 && [ "$(cat "$SIM/m/m4-2/cf_running")" = cf2 ] && [ "$(cat "$SIM/m/m4-1/cf_running")" = cf1 ]'
 check "ship fetch is asked for no mode or version" eval \
-    '[ "$(grep -cE "^m[46]-2 .nice -n 10 [^ ]*/ship fetch.\$" "$SIM/fetched")" = 2 ] && [ "$(($(wc -l < "$SIM/fetched")))" = 2 ]'
+    '[ "$(grep -cE "^m[46]-2 .*nice -n 10 [^ ]*/ship fetch.\$" "$SIM/fetched")" = 2 ] && [ "$(($(wc -l < "$SIM/fetched")))" = 2 ]'
 
 # A version a release installed on the pair out of prod starts there, prod untouched.
 sim_setup P0 N0

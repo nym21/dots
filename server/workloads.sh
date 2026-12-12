@@ -9,7 +9,11 @@ set -euo pipefail
 # the other servers serve and Cloudflare's alert about this mini's own tunnel
 # says so. Only the tunnels start again, 10 seconds later, as each of their
 # cloudflareds does on its own. The workloads start again at boot,
-# after rex.sh restarts the Rex server, and on ship start.
+# after rex.sh restarts the Rex server, and on ship start. Before bitcoind or
+# bitviewd stops, its supervisor takes the tunnels down, their last requests
+# done, and the moment one ends, it tells them (tunnels.sh down). Each stop
+# and start is logged in tunnels.log with who asked and why, ship's caller
+# (SHIP_WHY), and each exit no stop asked for with its status.
 #
 #   workloads.sh start            start what is not running, in order
 #   workloads.sh stop [NAME...]   stop all, or the NAMEs, cleanly and in order
@@ -75,6 +79,30 @@ pid_of() {
     echo "$child"
 }
 
+# Log in tunnels.log, with what ship's caller said (SHIP_WHY): NAME stop|start:
+# WHO AND WHY.
+note() {
+    "$SERVER_DIR/tunnels.sh" note "$1" "$2:" "${SHIP_WHY:-not through ship: $(ps -o command= -p "$PPID")}" ||
+        echo "$1: could not log its $2 in tunnels.log." >&2
+}
+
+# Take the tunnels down for server workload $1, run as PID $2, which stops or
+# ended: once its tunnels are down, while it still runs. Never for the tunnels
+# themselves.
+tunnels_down() {
+    [ "$1" != tunnels ] && [ -n "$2" ] || return 0
+    "$SERVER_DIR/tunnels.sh" down "$2" || echo "$1: its tunnels did not confirm they are down; it goes on." >&2
+}
+
+# Exit STATUS as words: the signal that ended it, if one did.
+exit_text() {
+    if [ "$1" -gt 128 ] && [ "$1" -lt 160 ]; then
+        echo "signal $(kill -l $(($1 - 128))) (status $1)"
+    else
+        echo "status $1"
+    fi
+}
+
 # Log that workload $1 exited with status $2, and keep the end of its output.
 crashed() {
     local stamp own
@@ -138,7 +166,8 @@ supervise() {
     "$SERVER_DIR/workloads.sh" trim "$name" 9>&- &
     trimmer=$!
     trap 'kill "$trimmer" 2>/dev/null || true' EXIT
-    trap 'stopping=1; kill -TERM "$pid" 2>/dev/null || true' TERM INT HUP
+    # The tunnels go down first, while the server still answers.
+    trap 'stopping=1; tunnels_down "$name" "$pid"; kill -TERM "$pid" 2>/dev/null || true' TERM INT HUP
     while :; do
         if [ "$name" = bitviewd ]; then
             build_record bitviewd > "$RUNNING_DIR/bitviewd" || true
@@ -155,10 +184,13 @@ supervise() {
             status=0
             wait "$pid" || status=$?
         done
-        # The tunnels look again at once, not at their next minute, so none
-        # routes to a server that has ended.
+        # The tunnels go down at once, not at their next look, so none routes
+        # to a server that has ended.
         echo "$$" > "$file" || true
-        [ "$name" = tunnels ] || "$SERVER_DIR/tunnels.sh" wake || true
+        tunnels_down "$name" "$pid"
+        if [ "$stopping" -eq 0 ]; then
+            "$SERVER_DIR/tunnels.sh" note "$name" exited: "$(exit_text "$status")" || true
+        fi
         if [ "$stopping" -eq 1 ] || [ "$status" -eq 0 ]; then
             exit "$status"
         fi
@@ -211,6 +243,7 @@ start_one() {
         return 0
     fi
     echo "$name: starting"
+    note "$name" start
     run_block "$name" "$SERVER_DIR/workloads.sh" supervise "$name"
     if [ "${2:-}" != no-check ]; then
         sleep 3
@@ -249,6 +282,7 @@ stop_one() {
     read -r loop _ < "$(loop_file "$name")" || true
     [ -n "$loop" ] || { echo "$name: no loop pid in $(loop_file "$name") to stop." >&2; return 1; }
     echo "$name: stopping"
+    note "$name" stop
     kill -TERM "$loop" 2>/dev/null || true
     while looping "$name"; do
         sleep 1
@@ -293,7 +327,7 @@ boot() {
         sleep 5
         waited=$((waited + 5))
     done
-    run_block start "$SERVER_DIR/workloads.sh" start
+    run_block start env "SHIP_WHY=${SHIP_WHY:-boot}" "$SERVER_DIR/workloads.sh" start
     echo "Started workloads.sh start in the Rex session $SESSION."
 }
 

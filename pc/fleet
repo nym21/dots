@@ -277,7 +277,7 @@ detach() {
     hold "$1"
     while :; do
         status=0
-        on "$1" "$JOB start '$2'" || status=$?
+        on "$1" "$JOB start 'export SHIP_WHY=\"fleet $command\"; $2'" || status=$?
         [ "$status" -eq 3 ] || return "$status"
         [ -n "$waiting" ] || echo "$1: an earlier job of fleet's still runs there; waiting for it to end..."
         waiting=1
