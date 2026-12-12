@@ -22,6 +22,9 @@ RUNNING_DIR="$HOME/.config/dots/running"
 # the last week's.
 CRASH_LOG="$HOME/Library/Logs/dots/crashes.log"
 
+# Where Bitview's builds from git come from, as cargo's records name it.
+REPOSITORY=https://github.com/bitcoinresearchkit/mono
+
 # The mode the build installed was built in, MODE_FILE's first word: empty
 # when none is, as while a build changes the mode.
 built_mode() {
@@ -92,10 +95,41 @@ install_crate() {
             ;;
         *)
             if [ -n "$pin" ]; then
-                cargo install --locked --git https://github.com/bitcoinresearchkit/mono --rev "$pin" "$crate" --bin "$crate"
+                cargo install --locked --git "$REPOSITORY" --rev "$pin" "$crate" --bin "$crate"
             else
-                cargo install --locked --git https://github.com/bitcoinresearchkit/mono --branch "$mode" "$crate" --bin "$crate"
+                cargo install --locked --git "$REPOSITORY" --branch "$mode" "$crate" --bin "$crate"
             fi
             ;;
     esac
+}
+
+# install_binary FILE REV moves FILE, a bitviewd built elsewhere from commit
+# REV, into the place of the installed build, as a release does, with the
+# records a build of it here would have left. Bitview and its tunnels stop
+# first, their requests finished, then start.
+install_binary() {
+    local file="$1" rev="$2" version build mode records
+    # The version it says it is, read before anything stops, so a file this
+    # mini cannot start fails here.
+    version="$("$file" --version)"
+    version="${version##* }"
+    [[ $version == [0-9]* ]] || {
+        echo "$file gives no version to --version." >&2
+        return 1
+    }
+    # As cargo would list it.
+    build="bitviewd $version (git+$REPOSITORY?rev=$rev#$rev)"
+    read -r mode _ < "$MODE_FILE"
+    "$SERVER_DIR/workloads.sh" stop tunnels bitviewd
+    mv -f "$file" "$HOME/.cargo/bin/bitviewd"
+    echo "$mode $rev" > "$MODE_FILE"
+    # cargo's two records, .crates.toml last: its commit is what a start
+    # records, so a stop midway (a reboot) leaves a record that Bitview's own
+    # /version contradicts, and the release installs again.
+    for records in "$HOME/.cargo/.crates2.json" "$HOME/.cargo/.crates.toml"; do
+        sed "s|\"bitviewd [0-9][^\"]*\"|\"$build\"|" "$records" > "$records.new"
+        grep -F "\"$build\"" "$records.new" >/dev/null
+        mv -f "$records.new" "$records"
+    done
+    "$SERVER_DIR/workloads.sh" start
 }

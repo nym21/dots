@@ -174,8 +174,8 @@ mini, taking the newest crates.io release in release and a branch's newest
 commit, or the version given; given a mode, as in `ship install next`, it
 switches the mini to it. Nothing else builds Bitview on a mini, as a build
 beside a serving Bitview stalls it: a release builds it on the workstation
-for each mini's CPU and installs it in place of cargo's, the records naming
-its commit and version (brain's `fleet-build/release/install-server.sh`). `ship
+for each mini's CPU and installs it there with `ship install --binary FILE
+REV`: in place of cargo's, the records naming its commit and version. `ship
 update` and `ship fetch` leave Bitview as it is installed; `ship apply`
 restarts what runs another build than the one installed.
 The first run asks for `sudo` to install `com.local.workloads`, which starts the
