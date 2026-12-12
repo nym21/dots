@@ -309,7 +309,8 @@ reached Bitcoin Core's tip (`blocks_behind` in `/api/server/sync`; a version
 without it counts as at the tip), so a restarting node gets no public traffic.
 A tunnel is never connected in front of a Bitview that does not answer.
 `ship stop` and `ship install` take the tunnels down before they stop Bitcoin
-Core or Bitview (`tunnels.sh down PID`), the tunnels' last requests done, and a
+Core or Bitview (`tunnels.sh down PID`), the tunnels' last requests done (a
+stop that ends before it stops the server gives them back), and a
 server's supervisor tells them the moment it ends, as in a crash or `kill -9`.
 Each second while serving, whatever else it waits for, `tunnels.sh` also
 checks, starting no process, that `bitcoind` and `bitviewd` are the processes

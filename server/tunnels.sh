@@ -39,6 +39,9 @@ set -euo pipefail
 #                            while it lives; while it lives, return once they
 #                            are down, their last requests done, as it may stop
 #                            then
+#   tunnels.sh up PID        cancel down PID, as when its stop was interrupted
+#                            before it stopped PID: they serve again through
+#                            the start above
 #   tunnels.sh note WORDS... log WORDS, as who stops or starts a workload and why
 
 SERVER_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -156,6 +159,19 @@ case "${1:-}" in
         else
             fresh_state || true
         fi
+        exit 0
+        ;;
+    wake)
+        # TEMPORARY: a supervisor started by a workloads.sh from before down
+        # wakes the tunnels as its server ends. Delete once every mini's
+        # supervisors run one that sends down (restarted since the rollout).
+        [ "$#" -eq 1 ] || usage
+        wake
+        exit 0
+        ;;
+    up)
+        [ "$#" -eq 2 ] || usage
+        [ ! -p "$WAKE" ] || printf 'up %s\n' "$2" 1<>"$WAKE"
         exit 0
         ;;
     down)
@@ -593,6 +609,7 @@ while :; do
         [ -z "$stop" ] || exit "$stop"
         case "$line" in
             down\ *) held="${line#down }" ;;
+            "up $held") held='' ;;
         esac
         [ -z "$woken" ] || break
         if [ -n "$serving" ] && ! sound; then

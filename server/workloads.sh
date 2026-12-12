@@ -279,15 +279,21 @@ start() {
 # leaves the mini as it is: the loop ends once the workload has, and nothing
 # starts it again but ship start, an update or a reboot.
 stop_one() {
-    local name="$1" waited=0 loop=''
+    local name="$1" waited=0 loop='' child
     looping "$name" || return 0
     read -r loop _ < "$(loop_file "$name")" || true
     [ -n "$loop" ] || { echo "$name: no loop pid in $(loop_file "$name") to stop." >&2; return 1; }
     echo "$name: stopping"
     note "$name" stop
-    # The tunnels go down first, while the server still answers.
-    tunnels_down "$name" "$(pid_of "$name" || true)"
+    # The tunnels go down first, while the server still answers. A stop that
+    # ends before its TERM (Ctrl-C while they drain) gives them back.
+    child="$(pid_of "$name" || true)"
+    # shellcheck disable=SC2064 # child as it is now, a local
+    trap "\"\$SERVER_DIR/tunnels.sh\" up '$child'" EXIT
+    trap 'exit 130' INT HUP TERM
+    tunnels_down "$name" "$child"
     kill -TERM "$loop" 2>/dev/null || true
+    trap - EXIT INT HUP TERM
     while looping "$name"; do
         sleep 1
         waited=$((waited + 1))
