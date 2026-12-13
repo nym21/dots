@@ -51,6 +51,10 @@
 #                           with SIGTERM, the release build started on the same
 #                           ~/.bitview (never from genesis), and the check ends
 #                           in release-pass
+#   (A file $dir/.pinned holds :3110 for an acceptance run: while it exists the
+#   hourly run and "now" finish their watch but start nothing, so land.sh's run
+#   after a Rust landing leaves the candidate in place; check SHA still runs.
+#   Its text says what holds it. Remove it when the run ends.)
 #   bitview-dev verdict SHA prints its recorded verdict (pass, release-pass,
 #                           fail or nothing), starting nothing; --text adds
 #                           nothing but the text of the line that decided it
@@ -477,11 +481,13 @@ check() {
 }
 
 next() { full refs/heads/next || fail "mono has no next branch"; }
+# (Ends the run, starting nothing, while an acceptance run holds :3110.)
+pinned() { [ -e "$dir/.pinned" ] && { say "pinned, next's tip waits: $(cat "$dir/.pinned")"; exit 0; }; return 0; }
 
 want='' waited=''
 case "$#:${1:-}:${3:-}" in
-    0::) watch ""; check "" ;;
-    1:now:) check "" ;;
+    0::) watch ""; pinned; check "" ;;
+    1:now:) pinned; check "" ;;
     2:check:) sha=$(full "$2") || fail "commit $2 is not in mono"; check "$sha" ;;
     3:check:--release) sha=$(full "$2") || fail "commit $2 is not in mono"; want=release; check "$sha" ;;
     2:verdict:) sha=$(full "$2") || fail "commit $2 is not in mono"; verdict_of "$sha"; [ -z "$v" ] || echo "$v" ;;
