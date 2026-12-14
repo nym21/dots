@@ -257,8 +257,9 @@ reason they do not belong in the config file, which such a build refuses whole.
 the binary `server/cardbrowser.sh --path` prints, a Chrome for Testing
 chrome-headless-shell at the `VERSION` that script holds. `ship install`, `ship
 fetch` and `ship update` install it, after a trial run, and remove the versions
-nothing runs or names. A bump of `VERSION` is a dots commit, and the path is in
-Bitview's cache key, so `ship apply` restarts each mini onto it in fleet's order.
+other than it and the one the running Bitview names. A bump of `VERSION` is a
+dots commit, and the path is in Bitview's cache key, so `ship apply` restarts
+each mini onto it in fleet's order.
 Bitview gets the flag only once the binary is there; until then, and on a build
 without the flag, pages keep their release cards. A failed install does not stop
 the rest, and fleet's "ready" line for that mini says so.
