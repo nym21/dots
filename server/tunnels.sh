@@ -280,7 +280,7 @@ backends() {
 }
 
 # Whether Bitview answers /health with a success within a second, asked with
-# no process started (a subshell runs only builtins), so it can be asked each
+# builtins only (one forked subshell, no program run), so it can be asked each
 # second: a connect alone succeeds against a hung server, whose kernel still
 # takes connections. The subshell is there to be killed: against a full accept
 # queue the connect itself blocks for over a minute, so it gets 3 seconds.
