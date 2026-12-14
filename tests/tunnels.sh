@@ -176,6 +176,16 @@ sleep 2
 check "they stay down while it runs" eval '"$script" state | grep -qx waiting'
 kill "$stopping"
 check "and serve again once it ended" until_true eval '[ "$(ready_count)" -eq 1 ]'
+sleep 60 &
+first=$!
+sleep 60 &
+second=$!
+check "a second down, while the first server still stops, returns once they are down" eval '"$script" down "$first" && "$script" down "$second" && "$script" state | grep -qx waiting'
+kill "$second"
+sleep 2
+check "the first one's down is not forgotten when the second ended" eval '"$script" state | grep -qx waiting'
+kill "$first"
+check "they serve again once both ended" until_true eval '[ "$(ready_count)" -eq 1 ]'
 kill -STOP "$bitviewd"
 hung=$SECONDS
 check "a hung Bitview takes them down within 3 seconds" until_true grep -q "tunnels down: Bitview left /health unanswered" "$log"
@@ -235,6 +245,20 @@ check "and runs with no tunnel" kill -0 "$workload"
 kill -TERM "$workload"
 wait "$workload" 2>/dev/null
 check "stopped, it stops its tunnels" fails /usr/bin/pgrep -f '^cloudflared tunnel .*--protocol http2'
+# A hung Bitview whose accept queue is full: a connect to it blocks for over a
+# minute, so the check that it answers must cut the connect short.
+kill -STOP "$bitviewd"
+perl -MIO::Socket::INET -e '$| = 1; my @s = map { IO::Socket::INET->new(PeerAddr => "127.0.0.1:$ARGV[0]", Blocking => 0) } 1 .. 64; print "full\n"; sleep 600' "$BITVIEW_PORT" > "$TMP/filler" &
+filler=$!
+until_true grep -q full "$TMP/filler"
+sleep 1
+"$script" > "$TMP/hung.log" 2>&1 &
+workload=$!
+sleep 6
+check "with Bitview's accept queue full, it says within 6 seconds that it waits" grep -q '^Waiting for Bitview' "$TMP/hung.log"
+kill -9 "$workload" "$filler"
+wait "$workload" "$filler" 2>/dev/null
+kill -CONT "$bitviewd"
 
 check "its state says only the token file's tunnels, none" [ "$("$script" state)" = "tokens " ]
 finish
