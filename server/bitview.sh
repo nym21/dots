@@ -10,9 +10,22 @@ case "$#:${1:-}" in
     *) echo "Usage: $0 [--cache-key] (ship install chooses the version)" >&2; exit 1 ;;
 esac
 
+# Flags a bitviewd from before refuses (and then does not start), as dots
+# reaches a mini before its new build does (a fetch fails, the mini boots in
+# between), and a release's keep, swapped back, is older: each goes only to a
+# build whose --help has it. So not in ~/.bitview/config.toml either, which
+# such a build refuses whole.
+# TEMPORARY: delete this once every build a mini may run, a crates.io release
+# included, has --siteurl (the MCP server, 2026-11) and --cardbrowser (share
+# cards made on demand, 2026-12).
+help="$(bitviewd --help)"
+
 # Record the arguments that change what the edge can hold, so changing them
-# restarts Bitview even when the installed build is unchanged.
+# restarts Bitview even when the installed build is unchanged. The card
+# browser's path is one (cardbrowser.sh installs it): pages name cards made
+# on demand only once it runs.
 set -- --cdn true
+case "$help" in *--cardbrowser*) set -- "$@" --cardbrowser "$("$(dirname "$0")/cardbrowser.sh" --path)" ;; esac
 if [ "$action" = --cache-key ]; then
     printf '%s\0' "$@" | shasum | cut -d ' ' -f 1
     exit
@@ -38,13 +51,6 @@ public_url="$(cat ~/.config/dots/public-url 2>/dev/null || true)"
 # The site's public origin, which the MCP server at /mcp names itself by, the
 # same on every mini whatever its mode.
 site_url=https://bitview.space
-# Only to a bitviewd that has the flag: one from before refuses it and does not
-# start, and dots reaches a mini before its new build does (a fetch fails, the
-# mini boots in between), as a release's keep, swapped back, is older. So not in
-# ~/.bitview/config.toml either, which such a build refuses whole.
-# TEMPORARY: delete this once every build a mini may run, a crates.io release
-# included, has --siteurl (the MCP server, 2026-11).
-help="$(bitviewd --help)"
 case "$help" in *--siteurl*) ;; *) site_url='' ;; esac
 
 RUST_BACKTRACE=1 LOG=debug exec bitviewd \

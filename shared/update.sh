@@ -124,6 +124,8 @@ case "$ROLE" in
         if [ -r "$SERVER_DIR/.rex-feed" ]; then
             "$SERVER_DIR/rex.sh" --download
         fi
+        # The browser Bitview makes share cards with, beside the one running.
+        "$SERVER_DIR/cardbrowser.sh"
         ;;
 esac
 
