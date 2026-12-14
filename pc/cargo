@@ -35,6 +35,10 @@
 # use only the cache or scratch trees; any other builds in a temp dir Cargo
 # deletes. Profiles are found up to three levels down (26-29 ms on mono's and
 # a slot's target, measured 11-29, only under the floor).
+# A linked worktree (its .git is a file) builds nothing, wherever its target
+# points and inside a hold too: its commits build in fixed trees instead
+# (2026-12-14: a seat's scratch target passed the rule above). Listing,
+# formatting and clean still pass.
 # Free space is checked when a build takes its target, after its lock, the one
 # moment the target is known idle: under 150 GiB it drops the target's
 # incremental/ (our crates rebuild, dependencies stay), under 100 GiB every
@@ -190,6 +194,11 @@ exec /usr/bin/perl -e '
             chomp $project;
             require File::Basename;
             $root = Cwd::abs_path(File::Basename::dirname($project)) or die "one-cargo: cannot resolve workspace root\n";
+            die "one-cargo: $root is a linked git worktree, and no extra checkout builds Rust (each grows its own target on"
+                . " a tight disk). Commit, then build the commit in a fixed tree: ~/Developer/dots/pc/bitview-bin <sha> for"
+                . " a mono binary, ~/Developer/brain/notes/mono/tools/check-each-commit.sh for check and clippy, one"
+                . " throwaway copy for a suite that needs its own target (brain/notes/mono/tools/seat-rules.md)\n"
+                if -f "$root/.git";
             $target //= "$root/target";
         }
         length $target or die "one-cargo: empty target path\n";
