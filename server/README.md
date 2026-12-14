@@ -254,11 +254,14 @@ them, so an older one (a release's keep, swapped back) still starts; for that
 reason they do not belong in the config file, which such a build refuses whole.
 
 `--cardbrowser` names the browser that makes each page's share card on demand:
-the binary `server/cardbrowser.sh --path` prints, which `ship fetch` and `ship
-update` install from Chrome for Testing's stable release and `ship apply`
-restarts Bitview onto. Bitview gets the flag only once the binary is there, so
-until then, and on a build without the flag, pages keep their release cards. A
-failed install is reported and the rest of the update goes on.
+the binary `server/cardbrowser.sh --path` prints, a Chrome for Testing
+chrome-headless-shell at the `VERSION` that script holds. `ship install`, `ship
+fetch` and `ship update` install it, after a trial run, and remove the versions
+nothing runs or names. A bump of `VERSION` is a dots commit, and the path is in
+Bitview's cache key, so `ship apply` restarts each mini onto it in fleet's order.
+Bitview gets the flag only once the binary is there; until then, and on a build
+without the flag, pages keep their release cards. A failed install does not stop
+the rest, and fleet's "ready" line for that mini says so.
 
 Bitcoin Core keeps its data in `/Volumes/External/bitcoin`. Its launcher passes
 no arguments, so put lasting options in `/Volumes/External/bitcoin/bitcoin.conf`,

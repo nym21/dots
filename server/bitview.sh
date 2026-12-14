@@ -22,7 +22,7 @@ help="$(bitviewd --help)"
 
 # Record the arguments that change what the edge can hold, so changing them
 # restarts Bitview even when the installed build is unchanged. The card browser
-# is one only while installed, so it restarts Bitview when it arrives.
+# is one: its path names a version, and its arrival changes the cards served.
 set -- --cdn true
 card_browser="$("$(dirname "$0")/cardbrowser.sh" --path)"
 case "$help" in *--cardbrowser*)
@@ -56,12 +56,10 @@ public_url="$(cat ~/.config/dots/public-url 2>/dev/null || true)"
 
 # The site's public origin, which the MCP server at /mcp names itself by, the
 # same on every mini whatever its mode.
-site_url=https://bitview.space
-case "$help" in *--siteurl*) ;; *) site_url='' ;; esac
+case "$help" in *--siteurl*) set -- "$@" --siteurl https://bitview.space ;; esac
 
 RUST_BACKTRACE=1 LOG=debug exec bitviewd \
     --bitcoindir "$EXTERNAL_VOLUME/bitcoin" \
     --bitviewdir "$EXTERNAL_VOLUME/bitview" \
     "$@" \
-    ${public_url:+--publicurl "$public_url"} \
-    ${site_url:+--siteurl "$site_url"}
+    ${public_url:+--publicurl "$public_url"}

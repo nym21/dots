@@ -13,7 +13,7 @@ set -euo pipefail
 #
 #   update.sh --fetch     ship fetch: ready everything, restarting nothing:
 #                         Homebrew, Rust, the Cargo tools, Rex's newest build,
-#                         the cleanup, Apple's updates but macOS, and macOS's
+#                         the card browser, the cleanup, Apple's updates but macOS, and macOS's
 #                         downloaded
 #   update.sh --apply     ship apply: restart only what runs something other
 #                         than what is installed, and start what is not running
@@ -125,7 +125,7 @@ case "$ROLE" in
             "$SERVER_DIR/rex.sh" --download
         fi
         # Bitview runs without its card browser, so a failed install must not stop the update.
-        "$SERVER_DIR/cardbrowser.sh" || echo "Card browser not installed; see above." >&2
+        "$SERVER_DIR/cardbrowser.sh" || echo "Card browser not installed: Bitview keeps its release cards here."
         ;;
 esac
 

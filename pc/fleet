@@ -967,6 +967,11 @@ resolve() {
     [ -n "$commit" ] && echo "$commit"
 }
 
+# What SERVER's fetch said of a card browser it could not install.
+card_note() {
+    grep '^Card browser not installed' "$work/fetch.$1" | tail -1 || true
+}
+
 # The last of what SERVER's fetch said of a macOS update: downloaded or not.
 macos_note() {
     grep -E '^(macOS .* is downloaded|Could not download macOS .*)\.$' "$work/fetch.$1" | tail -1 || true
@@ -986,8 +991,8 @@ download_macos() {
 # Ready SERVER... at once, while each still serves: give each its own address
 # if it has its own tunnel (its Bitview names it in each answer from its next
 # start, so clients reaching it through a shared hostname stay on it), and run
-# ship fetch there, which updates Homebrew, Rust, and Rex, building and
-# restarting nothing, then download a macOS update with its password. Each is a job of the server's own, which finishes
+# ship fetch there, which updates Homebrew, Rust, Rex and the card browser,
+# building and restarting nothing, then download a macOS update with its password. Each is a job of the server's own, which finishes
 # there whatever happens to this Mac or the connection, as when it sleeps. The
 # servers that fail are listed in $work/unready.
 fetch() {
@@ -1008,7 +1013,7 @@ fetch() {
     i=0
     for server; do
         if wait "${pids[$i]}"; then
-            note="$(macos_note "$server")"
+            note="$({ macos_note "$server"; card_note "$server"; } | paste -s -d ' ' -)"
             echo "$(utc) $server: ready${note:+; $note}"
         else
             echo "$server: failed to get ready:" >&2
