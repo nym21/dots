@@ -10,9 +10,28 @@ case "$#:${1:-}" in
     *) echo "Usage: $0 [--cache-key] (ship install chooses the version)" >&2; exit 1 ;;
 esac
 
+# A bitviewd from before a flag refuses it and does not start, and dots reaches
+# a mini before its new build does (a fetch fails, the mini boots in between),
+# as a release's keep, swapped back, is older. So each flag goes only to a build
+# whose --help has it, and not in ~/.bitview/config.toml, which such a build
+# refuses whole.
+# TEMPORARY: delete this once every build a mini may run, a crates.io release
+# included, has --siteurl (the MCP server, 2026-11) and --cardbrowser (share
+# cards made on demand, 2026-12).
+help="$(bitviewd --help)"
+
 # Record the arguments that change what the edge can hold, so changing them
-# restarts Bitview even when the installed build is unchanged.
+# restarts Bitview even when the installed build is unchanged. The card browser
+# is one: its path names a version, and its arrival changes the cards served.
 set -- --cdn true
+card_browser="$("$(dirname "$0")/cardbrowser.sh" --path)"
+case "$help" in *--cardbrowser*)
+    if [ -x "$card_browser" ]; then
+        set -- "$@" --cardbrowser "$card_browser"
+    elif [ -z "$action" ]; then
+        echo "Card browser missing at $card_browser; ship fetch installs it. Pages keep their release cards." >&2
+    fi ;;
+esac
 if [ "$action" = --cache-key ]; then
     printf '%s\0' "$@" | shasum | cut -d ' ' -f 1
     exit
@@ -37,19 +56,10 @@ public_url="$(cat ~/.config/dots/public-url 2>/dev/null || true)"
 
 # The site's public origin, which the MCP server at /mcp names itself by, the
 # same on every mini whatever its mode.
-site_url=https://bitview.space
-# Only to a bitviewd that has the flag: one from before refuses it and does not
-# start, and dots reaches a mini before its new build does (a fetch fails, the
-# mini boots in between), as a release's keep, swapped back, is older. So not in
-# ~/.bitview/config.toml either, which such a build refuses whole.
-# TEMPORARY: delete this once every build a mini may run, a crates.io release
-# included, has --siteurl (the MCP server, 2026-11).
-help="$(bitviewd --help)"
-case "$help" in *--siteurl*) ;; *) site_url='' ;; esac
+case "$help" in *--siteurl*) set -- "$@" --siteurl https://bitview.space ;; esac
 
 RUST_BACKTRACE=1 LOG=debug exec bitviewd \
     --bitcoindir "$EXTERNAL_VOLUME/bitcoin" \
     --bitviewdir "$EXTERNAL_VOLUME/bitview" \
     "$@" \
-    ${public_url:+--publicurl "$public_url"} \
-    ${site_url:+--siteurl "$site_url"}
+    ${public_url:+--publicurl "$public_url"}

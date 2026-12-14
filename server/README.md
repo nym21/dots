@@ -249,9 +249,21 @@ its mode. It also passes `--publicurl` with the mini's own address,
 `https://SERVER.bitview.space`, which `fleet update` writes to
 `~/.config/dots/public-url` when the mini has its own tunnel. Clients then
 stay on the server that answered, even when they reach it through a shared
-hostname. `--siteurl` goes only to a build whose `--help` has it, so an older
-one (a release's keep, swapped back) still starts; for that reason it does not
-belong in the config file, which such a build refuses whole.
+hostname. `--siteurl` and `--cardbrowser` go only to a build whose `--help` has
+them, so an older one (a release's keep, swapped back) still starts; for that
+reason they do not belong in the config file, which such a build refuses whole.
+
+`--cardbrowser` names the browser that makes each page's share card on demand:
+the binary `server/cardbrowser.sh --path` prints, a Chrome for Testing
+chrome-headless-shell at the `VERSION` that script holds. `ship install`, `ship
+fetch` and `ship update` install it, after a trial run, and remove the versions
+other than it and the one the running Bitview names (all are kept, saying so,
+when that can't be known). A bump of `VERSION` is a
+dots commit, and the path is in Bitview's cache key, so `ship apply` restarts
+each mini onto it in fleet's order.
+Bitview gets the flag only once the binary is there; until then, and on a build
+without the flag, pages keep their release cards. A failed install does not stop
+the rest, and fleet's "ready" line for that mini says so.
 
 Bitcoin Core keeps its data in `/Volumes/External/bitcoin`. Its launcher passes
 no arguments, so put lasting options in `/Volumes/External/bitcoin/bitcoin.conf`,
