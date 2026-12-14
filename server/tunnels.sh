@@ -280,13 +280,27 @@ backends() {
 }
 
 # Whether Bitview answers /health with a success within a second, asked with
-# no process started, so it can be asked each second: a connect alone
-# succeeds against a hung server, whose kernel still takes connections.
+# builtins only (one forked subshell, no program run), so it can be asked each
+# second: a connect alone succeeds against a hung server, whose kernel still
+# takes connections. The subshell is there to die or be killed in place of the
+# workload: against a full accept queue the connect may block for over a minute
+# (cut at 3 seconds), and on macOS it connects and the request's write dies of
+# SIGPIPE, which before took the whole workload down.
 answers() {
-    local status=''
-    { exec 4<>"/dev/tcp/127.0.0.1/$PORT"; } 2>/dev/null || return 1
-    { printf 'GET /health HTTP/1.0\r\n\r\n' >&4 && read -r -t 1 -u 4 _ status _; } 2>/dev/null || true
-    exec 4<&-
+    local status='' asking
+    exec 5< <({
+        exec 4<>"/dev/tcp/127.0.0.1/$PORT" &&
+            printf 'GET /health HTTP/1.0\r\n\r\n' >&4 &&
+            read -r -t 1 -u 4 _ status _
+        echo "$status"
+    } 2>/dev/null)
+    asking=$!
+    read -r -t 3 -u 5 status || {
+        kill "$asking" 2>/dev/null
+        wait "$asking" 2>/dev/null
+        status=''
+    }
+    exec 5<&-
     [[ $status == 2?? ]]
 }
 
@@ -517,9 +531,20 @@ waiting=''
 OWN=''
 # While serving: the pids of bitcoind and bitviewd the tunnels started with.
 BACKENDS=''
-# The pid a supervisor said stops or ended (down), which keeps the tunnels down
-# while it lives.
+# The pids the supervisors said stop or ended (down), which keep the tunnels
+# down while one lives.
 held=''
+
+# Forget the held pids that ended, and $1, if given.
+release() {
+    local pid kept=''
+    for pid in $held; do
+        if [ "$pid" != "${1:-}" ] && kill -0 "$pid" 2>/dev/null; then
+            kept="${kept:+$kept }$pid"
+        fi
+    done
+    held=$kept
+}
 # Why the tunnels go down now, while serving: empty while all is well.
 why=''
 
@@ -555,7 +580,7 @@ while :; do
         done
         serving='' why=''
     elif [ -z "$serving" ]; then
-        [ -z "$held" ] || kill -0 "$held" 2>/dev/null || held=''
+        release
         if [ -z "$held" ] && BACKENDS="$(backends)" && answers && at_tip; then
             serving=1 waiting='' behind_since='' checked=$SECONDS
             for index in "${!NAMES[@]}"; do
@@ -608,8 +633,8 @@ while :; do
         read -r -t 1 -u 3 line && woken=1
         [ -z "$stop" ] || exit "$stop"
         case "$line" in
-            down\ *) held="${line#down }" ;;
-            "up $held") held='' ;;
+            down\ *) held="${held:+$held }${line#down }" ;;
+            up\ *) release "${line#up }" ;;
         esac
         [ -z "$woken" ] || break
         if [ -n "$serving" ] && ! sound; then
