@@ -124,8 +124,8 @@ case "$ROLE" in
         if [ -r "$SERVER_DIR/.rex-feed" ]; then
             "$SERVER_DIR/rex.sh" --download
         fi
-        # The browser Bitview makes share cards with, beside the one running.
-        "$SERVER_DIR/cardbrowser.sh"
+        # Bitview runs without its card browser, so a failed install must not stop the update.
+        "$SERVER_DIR/cardbrowser.sh" || echo "Card browser not installed; see above." >&2
         ;;
 esac
 

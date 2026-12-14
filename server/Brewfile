@@ -1,6 +1,5 @@
 brew "bat"
 brew "blueutil"
-brew "bun"
 brew "cloudflared"
 brew "helix"
 brew "mactop"

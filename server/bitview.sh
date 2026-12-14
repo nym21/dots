@@ -10,22 +10,28 @@ case "$#:${1:-}" in
     *) echo "Usage: $0 [--cache-key] (ship install chooses the version)" >&2; exit 1 ;;
 esac
 
-# Flags a bitviewd from before refuses (and then does not start), as dots
-# reaches a mini before its new build does (a fetch fails, the mini boots in
-# between), and a release's keep, swapped back, is older: each goes only to a
-# build whose --help has it. So not in ~/.bitview/config.toml either, which
-# such a build refuses whole.
+# A bitviewd from before a flag refuses it and does not start, and dots reaches
+# a mini before its new build does (a fetch fails, the mini boots in between),
+# as a release's keep, swapped back, is older. So each flag goes only to a build
+# whose --help has it, and not in ~/.bitview/config.toml, which such a build
+# refuses whole.
 # TEMPORARY: delete this once every build a mini may run, a crates.io release
 # included, has --siteurl (the MCP server, 2026-11) and --cardbrowser (share
 # cards made on demand, 2026-12).
 help="$(bitviewd --help)"
 
 # Record the arguments that change what the edge can hold, so changing them
-# restarts Bitview even when the installed build is unchanged. The card
-# browser's path is one (cardbrowser.sh installs it): pages name cards made
-# on demand only once it runs.
+# restarts Bitview even when the installed build is unchanged. The card browser
+# is one only while installed, so it restarts Bitview when it arrives.
 set -- --cdn true
-case "$help" in *--cardbrowser*) set -- "$@" --cardbrowser "$("$(dirname "$0")/cardbrowser.sh" --path)" ;; esac
+card_browser="$("$(dirname "$0")/cardbrowser.sh" --path)"
+case "$help" in *--cardbrowser*)
+    if [ -x "$card_browser" ]; then
+        set -- "$@" --cardbrowser "$card_browser"
+    elif [ -z "$action" ]; then
+        echo "Card browser missing at $card_browser; ship fetch installs it. Pages keep their release cards." >&2
+    fi ;;
+esac
 if [ "$action" = --cache-key ]; then
     printf '%s\0' "$@" | shasum | cut -d ' ' -f 1
     exit

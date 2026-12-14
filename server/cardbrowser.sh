@@ -2,52 +2,49 @@
 
 set -euo pipefail
 
-# The browser bitviewd makes its share cards with (--cardbrowser): Google's
-# chrome-headless-shell, the newest stable, which bunx installs, one directory a
-# version, under one fixed place. `current` there is a link to the newest's
-# folder, whose binary is the only path anything names, bitview.sh's launch
-# included: a link to the binary alone would not find the files beside it.
+# The browser bitviewd makes share cards with (--cardbrowser): the stable
+# chrome-headless-shell that Chrome for Testing publishes, a folder a version
+# under DIR, `current` linking to the newest (the binary needs the files beside it).
 #
-#   cardbrowser.sh          install the newest stable if it is not there (the
-#                           network, so ship fetch runs it, never a start) and
-#                           point current at it
-#   cardbrowser.sh --path   print that path
-#
-# An update never touches a version a running browser started from: the link
-# is swapped in one rename, the browser restarts onto the new version the next
-# time it exits, and an older version is removed only once no process runs it.
+#   cardbrowser.sh          install the newest if missing (the network, so ship
+#                           fetch runs it, never a start), point current at it,
+#                           remove versions no process runs
+#   cardbrowser.sh --path   print the binary's path
 
 DIR="$HOME/.local/share/cardbrowser"
-CURRENT="$DIR/current"
-BINARY=chrome-headless-shell
+PUBLISHED=https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json
 
 case "$#:${1:-}" in
-    1:--path)
-        echo "$CURRENT/$BINARY"
-        exit
-        ;;
+    1:--path) echo "$DIR/current/chrome-headless-shell"; exit ;;
     0:) ;;
     *) echo "Usage: $0 [--path]" >&2; exit 1 ;;
 esac
 
-# Its last line names the version and the binary, a download made only when that version is not in --path yet.
-installed="$(bunx @puppeteer/browsers install chrome-headless-shell@stable --path "$DIR" | tail -1)"
-binary="${installed#* }"
-folder="$(dirname "$binary")"
-if [ ! -x "$binary" ] || [ "${binary##*/}" != "$BINARY" ]; then
-    echo "bunx @puppeteer/browsers did not install a chrome-headless-shell binary (it said: $installed)" >&2
-    exit 1
+read -r version url <<< "$(curl -fsS "$PUBLISHED" | jq -r '.channels.Stable |
+    "\(.version) \(first(.downloads["chrome-headless-shell"][] | select(.platform == "mac-arm64")).url)"')"
+[ -n "${url:-}" ] || { echo "$PUBLISHED gave no stable mac-arm64 chrome-headless-shell" >&2; exit 1; }
+
+# Moved in whole, so a folder that exists is complete.
+if [ ! -d "$DIR/$version" ]; then
+    mkdir -p "$DIR"
+    work="$(mktemp -d "$DIR/.install.XXXXXX")"
+    trap 'rm -rf "${work:?}"' EXIT
+    curl -fsS "$url" -o "$work/zip"
+    ditto -x -k "$work/zip" "$work/out"
+    mv "$work/out/chrome-headless-shell-mac-arm64" "$DIR/$version"
 fi
 
-if [ "$(readlink "$CURRENT" 2>/dev/null)" != "$folder" ]; then
-    ln -s "$folder" "$CURRENT.new"
-    mv -fh "$CURRENT.new" "$CURRENT"
-    echo "chrome-headless-shell: $installed"
+if [ "$(readlink "$DIR/current" 2>/dev/null)" != "$version" ]; then
+    ln -sfh "$version" "$DIR/current.new"
+    mv -fh "$DIR/current.new" "$DIR/current"
+    echo "chrome-headless-shell $version"
 fi
 
-# A version's folder, once nothing runs from it and it isn't current's.
-for version in "$DIR"/chrome-headless-shell/*/; do
-    version="${version%/}"
-    case "$folder" in "$version"/*) continue ;; esac
-    pgrep -qf -- "$version/" || rm -rf "${version:?}"
+# A version is in use while a process has a file of its folder as its program.
+running="$(lsof -d txt -Fn 2>/dev/null || true)"
+for old in "$DIR"/[0-9]*/; do
+    old="${old%/}"
+    [ "$old" != "$DIR/$version" ] || continue
+    case "$running" in *"n$old/"*) continue ;; esac
+    rm -rf "${old:?}"
 done
