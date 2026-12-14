@@ -66,10 +66,27 @@ real="$HOME/.cargo/bin/cargo"
 self=/opt/homebrew/bin/cargo
 lock="$HOME/Developer/brain/bin/lock"
 
+# Every grant of the lock, the first slot's too, waits for normal memory
+# pressure: a build asked for at warn starts beside whatever is eating the
+# memory (a 13 GB rustc ran beside a 12 GB chain scan, 2026-12-14). bin/lock
+# runs this gate just before each grant, keeps the waiter's place on exit 75 and
+# prints why. A build already running is not stopped, and one inside a hold asks
+# nothing, as it takes no lock.
+if [ "${1:-}" = --one-cargo-gate ]; then
+    level=$(sysctl -n kern.memorystatus_vm_pressure_level) || exit 1
+    case $level in
+    1) exit 0 ;;
+    2 | 4)
+        echo "one-cargo: memory pressure is at level $level (2 warn, 4 critical): this build waits for normal (1)"
+        exit 75 ;;
+    *) echo "one-cargo: unreadable memory pressure level: $level"; exit 1 ;;
+    esac
+fi
+
 # A second build starts alongside a running one only when rustc uses under
-# three cores and memory pressure is normal: a release build can spend ~7 min
-# linking on one core (2026-11-18), and load1 read 91 with only one rustc
-# because of fseventsd, so load says little. Prints the reading for the log.
+# three cores: a release build can spend ~7 min linking on one core
+# (2026-11-18), and load1 read 91 with only one rustc because of fseventsd, so
+# load says little. Prints the reading, with the pressure level, for the log.
 if [ "${1:-}" = --one-cargo-room ]; then
     exec /usr/bin/perl -e '
         local $ENV{LC_ALL} = "C";
@@ -79,7 +96,7 @@ if [ "${1:-}" = --one-cargo-room ]; then
         my $level = `sysctl -n kern.memorystatus_vm_pressure_level`;
         my $pressure = $? == 0 && $level =~ /\A(\d+)\s*\z/ ? $1 : "-";
         printf "%s %s\n", $cpu eq "-" ? $cpu : sprintf("%.1f", $cpu), $pressure;
-        exit($cpu ne "-" && $cpu < 300 && $pressure eq "1" ? 0 : 1);
+        exit($cpu ne "-" && $cpu < 300 ? 0 : 1);
     '
 fi
 
@@ -143,6 +160,13 @@ case "$sub" in
 esac
 : "${CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER:=$self --one-cargo-runner}"
 export CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER
+# The lock reads its gate from a file beside its line: written here, so the
+# gate is this script's alone.
+gate="${LOCK_DIR:-$HOME/Library/Application Support/brain-lock}/cargo/gate"
+want="'$self' --one-cargo-gate"
+[ "$(cat "$gate" 2>/dev/null)" = "$want" ] || {
+    mkdir -p "${gate%/*}" && echo "$want" >"$gate.$$" && mv "$gate.$$" "$gate" || exit 1
+}
 # Waiters go first come, first served, in bin/lock's line (a build waited
 # 2 h 38 min behind newer ones when every waiter blocked on one flock,
 # 2026-11-18); its two slots are ONE_CARGO_SLOT, for a build tree per slot.
