@@ -257,7 +257,8 @@ reason they do not belong in the config file, which such a build refuses whole.
 the binary `server/cardbrowser.sh --path` prints, a Chrome for Testing
 chrome-headless-shell at the `VERSION` that script holds. `ship install`, `ship
 fetch` and `ship update` install it, after a trial run, and remove the versions
-other than it and the one the running Bitview names. A bump of `VERSION` is a
+other than it and the one the running Bitview names (all are kept, saying so,
+when that can't be known). A bump of `VERSION` is a
 dots commit, and the path is in Bitview's cache key, so `ship apply` restarts
 each mini onto it in fleet's order.
 Bitview gets the flag only once the binary is there; until then, and on a build
