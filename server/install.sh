@@ -65,7 +65,7 @@ if [ "$step" = all ]; then
     mkdir -p "$(dirname "$MODE_FILE")"
     echo "$mode${pin:+ $pin}" > "$MODE_FILE"
     # Bitview runs without it, so a mini's first install gets it here, not stopped by it.
-    "$SERVER_DIR/cardbrowser.sh" || echo "Card browser not installed: Bitview keeps its release cards here."
+    "$SERVER_DIR/cardbrowser.sh" || true
 fi
 
 # Whether CRATE's binary runs, but not the build installed, or in another

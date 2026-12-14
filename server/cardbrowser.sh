@@ -10,7 +10,7 @@ set -euo pipefail
 #
 #   cardbrowser.sh          install VERSION if it is not there, after a trial
 #                           run (the network, so ship fetch runs it, never a
-#                           start); remove versions nothing uses
+#                           start); remove versions Bitview no longer names
 #   cardbrowser.sh --path   print the binary's path
 
 VERSION=159.0.8154.59
@@ -24,31 +24,36 @@ case "$#:${1:-}" in
     *) echo "Usage: $0 [--path]" >&2; exit 1 ;;
 esac
 
+# The one line fleet shows beside a mini's "ready" (pc/fleet card_note).
+fail() {
+    echo "Card browser not installed: $*; Bitview keeps its release cards here."
+    exit 1
+}
+
 # One run at a time: a second would clear the first's temp folder.
 mkdir -p "$DIR"
 exec 9>>"$DIR/.lock"
-lockf -s -t 600 9 || { echo "Another cardbrowser.sh has run for ten minutes." >&2; exit 1; }
+lockf -s -t 600 9 || fail "could not lock $DIR/.lock within ten minutes"
 
 # The folder is moved in whole, once it runs, so one that exists is complete.
 if [ ! -d "$DIR/$VERSION" ]; then
     rm -rf "${DIR:?}"/.install.*
     work="$(mktemp -d "$DIR/.install.XXXXXX")"
     trap 'rm -rf "${work:?}"' EXIT
-    curl -fsS "$URL" -o "$work/zip" || { echo "Could not download $URL" >&2; exit 1; }
-    ditto -x -k "$work/zip" "$work/out" || { echo "$URL is not a usable archive" >&2; exit 1; }
+    # (Bounded, as fleet waits on a fetch without limit: a stall is a failed install.)
+    curl -fsS --connect-timeout 20 --max-time 600 --retry 2 "$URL" -o "$work/zip" || fail "could not download $URL"
+    ditto -x -k "$work/zip" "$work/out" || fail "$URL is not a usable archive"
     folder="$work/out/chrome-headless-shell-mac-arm64"
-    "$folder/chrome-headless-shell" --headless --dump-dom about:blank >/dev/null 2>&1 ||
-        { echo "chrome-headless-shell $VERSION does not run on this Mac" >&2; exit 1; }
+    perl -e 'alarm 60; exec @ARGV' "$folder/chrome-headless-shell" --dump-dom about:blank >/dev/null 2>&1 9>&- ||
+        fail "chrome-headless-shell $VERSION does not run on this Mac"
     mv "$folder" "$DIR/$VERSION"
     echo "chrome-headless-shell $VERSION"
 fi
 
-# A version is in use while a process runs a file of it, or Bitview's arguments
-# name it, as the browser starts on demand. Without a process list, keep all.
-running="$(lsof -d txt -Fn 2>/dev/null || true)"
-[ -n "$running" ] || exit 0
+# Kept: VERSION, and the version the running Bitview names, whose browser
+# starts from it on demand until ship apply restarts Bitview onto VERSION.
 pid="$("$SERVER_DIR/workloads.sh" pid bitviewd 2>/dev/null || true)"
-[ -z "$pid" ] || running="$running$(ps -o command= -p "$pid" || true)"
+running="$([ -z "$pid" ] || ps -o command= -p "$pid" || true)"
 for old in "$DIR"/[0-9]*/; do
     old="${old%/}"
     [ "$old" != "$DIR/$VERSION" ] || continue
