@@ -282,8 +282,10 @@ backends() {
 # Whether Bitview answers /health with a success within a second, asked with
 # builtins only (one forked subshell, no program run), so it can be asked each
 # second: a connect alone succeeds against a hung server, whose kernel still
-# takes connections. The subshell is there to be killed: against a full accept
-# queue the connect itself blocks for over a minute, so it gets 3 seconds.
+# takes connections. The subshell is there to die or be killed in place of the
+# workload: against a full accept queue the connect may block for over a minute
+# (cut at 3 seconds), and on macOS it connects and the request's write dies of
+# SIGPIPE, which before took the whole workload down.
 answers() {
     local status='' asking
     exec 5< <({

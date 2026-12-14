@@ -56,7 +56,8 @@ EOF
 cc -o "$TMP/bitviewd" "$TMP/bitviewd.c"
 "$TMP/bitviewd" > "$TMP/port" &
 bitviewd=$!
-until [ -s "$TMP/port" ]; do sleep 0.1; done
+for _ in $(seq 1 100); do [ -s "$TMP/port" ] && break; sleep 0.1; done
+[ -s "$TMP/port" ] || { echo "FAIL the test's bitviewd did not start (cc build above)"; exit 1; }
 BITVIEW_PORT="$(cat "$TMP/port")"
 export BITVIEW_PORT
 cat > "$TMP/bin/curl" <<'EOF'
@@ -245,8 +246,9 @@ check "and runs with no tunnel" kill -0 "$workload"
 kill -TERM "$workload"
 wait "$workload" 2>/dev/null
 check "stopped, it stops its tunnels" fails /usr/bin/pgrep -f '^cloudflared tunnel .*--protocol http2'
-# A hung Bitview whose accept queue is full: a connect to it blocks for over a
-# minute, so the check that it answers must cut the connect short.
+# A hung Bitview whose accept queue is full: a connect to it may block for over a
+# minute (cut short), or connect and die of SIGPIPE on the write (macOS): either
+# way the workload lives on and says it waits.
 kill -STOP "$bitviewd"
 perl -MIO::Socket::INET -e '$| = 1; my @s = map { IO::Socket::INET->new(PeerAddr => "127.0.0.1:$ARGV[0]", Blocking => 0) } 1 .. 64; print "full\n"; sleep 600' "$BITVIEW_PORT" > "$TMP/filler" &
 filler=$!
@@ -256,6 +258,7 @@ sleep 1
 workload=$!
 sleep 6
 check "with Bitview's accept queue full, it says within 6 seconds that it waits" grep -q '^Waiting for Bitview' "$TMP/hung.log"
+check "and still runs" kill -0 "$workload"
 kill -9 "$workload" "$filler"
 wait "$workload" "$filler" 2>/dev/null
 kill -CONT "$bitviewd"
