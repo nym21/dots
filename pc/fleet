@@ -125,9 +125,9 @@ EOF
 # recomputing what a new version changed, which can take hours.
 ready_timeout=$((12 * 3600))
 # How long a server's fetch, or its download of a macOS update, may take in
-# all, answering or not: it restarts nothing, so one that stalls is left out
-# within the hour, rather than holding every other server's update and the
-# fleet lock for 12. The longest of 636 fetches (2026-11-12 to 11-30) took
+# all, answering or not: it restarts nothing, so one that stalls is stopped
+# and left out within the hour, rather than holding every other server's
+# update and the fleet lock, and its next run, for 12. The longest of 636 fetches (2026-11-12 to 11-30) took
 # 10 minutes, the median 13 seconds.
 fetch_deadline=3600
 # Where a server's own tunnel reaches its site: SERVER.$DOMAIN.
@@ -280,7 +280,8 @@ wait_serving() {
 # finishes there whatever happens to this Mac or the connection, as when it
 # sleeps. One at a time: an earlier job still running, as of a run cut short
 # here, ends first, for up to WAIT seconds, by default as long as it may take
-# to serve again.
+# to serve again: a fetch stopped at its deadline leaves none, but a run cut
+# short before it does.
 detach() {
     local start="$SECONDS" wait="${3:-$ready_timeout}" status waiting=''
     hold "$1"
@@ -302,12 +303,17 @@ detach() {
 # connections, until it ends, and return its status: a failure when it ended
 # without one, as in a restart, when SERVER stops answering for TIMEOUT
 # seconds, by default as long as it may take to serve again, or when the job
-# runs on for TOTAL seconds, if given, however it answers, which is status 124.
+# runs on for TOTAL seconds, if given, however it answers, which is status 124: then
+# it is stopped, so that the next job starts at once.
 follow_job() {
     local server="$1" timeout="${2:-$ready_timeout}" total="${3:-}" shown=0 lines status='' answered="$SECONDS" start="$SECONDS"
     while [ -z "$status" ]; do
         if [ -n "$total" ] && [ $((SECONDS - start)) -ge "$total" ]; then
-            echo "$server: its job did not end within $((total / 60)) minutes." >&2
+            if on "$server" "$JOB stop" 2>/dev/null; then
+                echo "$server: its job did not end within $((total / 60)) minutes; stopped it." >&2
+            else
+                echo "$server: its job did not end within $((total / 60)) minutes; could not stop it." >&2
+            fi
             return 124
         fi
         sleep 2
@@ -998,8 +1004,8 @@ download_macos() {
     grep -q '^Could not download macOS .* without the password' "$work/fetch.$1" || return 0
     grep -qx "$1" "$work/checked" 2>/dev/null || return 0
     if lend_password "$1" && detach "$1" "$MACOS_UPDATE --download" "$fetch_deadline"; then
-        # (A download still running at its deadline fails the fetch: the update
-        # that follows would wait for it with the server's tunnels down.)
+        # (One cut at its deadline fails the fetch: the update that follows
+        # would download it again, with the server's tunnels down.)
         follow_job "$1" "$fetch_deadline" "$fetch_deadline" || [ "$?" -ne 124 ]
     fi
 }

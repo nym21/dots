@@ -136,6 +136,7 @@ case "$cmd" in
             *"ship stop && "*) restart ;;
         esac
         ;;
+    *"job.sh stop") echo 124 > "$M/job" ;;
     *"job.sh status") get job ;;
     "cat ~/.config/dots/running/bitviewd") printf 'bitviewd v0.1.0 (https://x/mono?rev=%s#x):\n' "$(get running)" ;;
     *"> ~/.config/dots/public-url'")

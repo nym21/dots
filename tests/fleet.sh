@@ -43,7 +43,7 @@ SECONDS=0
 check "and gives up after 12 hours" fails eval 'detach m4-1 "ship apply" > /dev/null 2>&1'
 SECONDS=0
 detach m4-1 "ship fetch" "$fetch_deadline" > /dev/null 2>&1
-check "a fetch waits only an hour for an earlier one" [ "$SECONDS" -ge 3600 ] && [ "$SECONDS" -lt 3700 ]
+check "a fetch waits only an hour for an earlier job" [ "$SECONDS" -ge 3600 ] && [ "$SECONDS" -lt 3700 ]
 
 # follow_job: how long a server may go unanswered.
 on() { return 255; }
@@ -54,10 +54,12 @@ SECONDS=0
 follow_job m4-1 2> /dev/null
 check "otherwise after 12 hours" [ "$SECONDS" -ge 43200 ]
 # And a job that still answers but never ends is let go at its deadline, the
-# reason named. (The stand-in clock gives up on its own after 10 hours.)
+# reason named, and stopped on the server. (The stand-in clock gives up on its
+# own after 10 hours.)
 on() {
     case "$2" in
         *fleet.log) echo "brew: still downloading" ;;
+        "$JOB stop") echo "stopped" >> "$TMP/stops" ;;
     esac
 }
 sleep() {
@@ -67,7 +69,12 @@ sleep() {
 SECONDS=0
 let_go="$(follow_job m4-1 "$fetch_deadline" "$fetch_deadline" 2>&1 >/dev/null; echo "status $? at $SECONDS")"
 check "while readying, a job that answers but runs for an hour is let go" grep -qE '^status 124 at 3[67][0-9]{2}$' <<< "$let_go"
-check "with the reason named" grep -qx 'm4-1: its job did not end within 60 minutes.' <<< "$let_go"
+check "with the reason named" grep -qx 'm4-1: its job did not end within 60 minutes; stopped it.' <<< "$let_go"
+check "and its job stopped there" [ "$(wc -l < "$TMP/stops")" -eq 1 ]
+on() { [ "$2" != "$JOB stop" ] || return 255; case "$2" in *fleet.log) echo "brew: still downloading" ;; esac; }
+SECONDS=0
+let_go="$(follow_job m4-1 "$fetch_deadline" "$fetch_deadline" 2>&1 >/dev/null; echo "status $? at $SECONDS")"
+check "a stop that fails is said" grep -qx 'm4-1: its job did not end within 60 minutes; could not stop it.' <<< "$let_go"
 unset -f sleep
 
 # check_passwords: a refused password is not tried again until it changes.
@@ -222,7 +229,7 @@ sim_setup P0 N0
 touch "$SIM/m/m6-2/fetch_stalls"
 sed -i '' 's/^fetch_deadline=.*/fetch_deadline=60/' "$SIM/pc/fleet"
 check "a next server whose fetch never ends is left as it is, the run fails, the reason named, prod untouched" eval \
-    '! sim_fleet update && grep -qx "  m6-2: its job did not end within 1 minutes." "$SIM/out" && grep -qx m6-2 "$SIM/m/m6-2/applied" &&
+    '! sim_fleet update && grep -qx "  m6-2: its job did not end within 1 minutes; stopped it." "$SIM/out" && [ "$(cat "$SIM/m/m6-2/job")" = 124 ] && grep -qx m6-2 "$SIM/m/m6-2/applied" &&
      grep -qx prod "$SIM/m/m4-1/applied" && grep -qx prod "$SIM/m/m6-1/applied" && sim_floors'
 
 # A prod server gone: the servers out of prod on prod's commit join it; on
