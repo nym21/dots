@@ -126,6 +126,8 @@ case "$cmd" in
                 echo "$host ${cmd#*job.sh start }" >> "$SIM/fetched"
                 if [ -e "$M/fetch_fails" ]; then
                     echo 1 > "$M/job"
+                elif [ -e "$M/fetch_stalls" ]; then
+                    : > "$M/job" # a step that never ends: no status
                 else
                     cat "$SIM/cf_version" > "$M/cf_installed"
                 fi

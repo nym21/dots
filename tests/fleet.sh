@@ -9,7 +9,7 @@ eval "$(sed -n '/^check_password() {/,/^}/p; /^detach() {/,/^}/p;
     /^update_macos() {/,/^}/p; /^update_tailscaled() {/,/^}/p' "$fleet")"
 work="$TMP/work" STATE_DIR="$TMP/state"
 mkdir -p "$work"
-server_user=mini ready_timeout=43200 fetch_timeout=3600 incomplete='' command=update
+server_user=mini ready_timeout=43200 fetch_deadline=3600 incomplete='' command=update
 SHIP=ship JOB=job TAILSCALE_SH=tailscale.sh MACOS_UPDATE=macos-update.sh PASSWORD='~/pw'
 calls="$TMP/calls"
 # (The hold gate, which detach passes, has its own rows below.)
@@ -41,15 +41,33 @@ check "a job waits for an earlier one, then starts" eval 'detach m4-1 "ship appl
 on() { return 3; }
 SECONDS=0
 check "and gives up after 12 hours" fails eval 'detach m4-1 "ship apply" > /dev/null 2>&1'
+SECONDS=0
+detach m4-1 "ship fetch" "$fetch_deadline" > /dev/null 2>&1
+check "a fetch waits only an hour for an earlier one" [ "$SECONDS" -ge 3600 ] && [ "$SECONDS" -lt 3700 ]
 
 # follow_job: how long a server may go unanswered.
 on() { return 255; }
 SECONDS=0
-follow_job m4-1 "$fetch_timeout" 2> /dev/null
+follow_job m4-1 "$fetch_deadline" 2> /dev/null
 check "while readying, a server unanswered for an hour is let go" [ "$SECONDS" -ge 3600 ] && [ "$SECONDS" -lt 7200 ]
 SECONDS=0
 follow_job m4-1 2> /dev/null
 check "otherwise after 12 hours" [ "$SECONDS" -ge 43200 ]
+# And a job that still answers but never ends is let go at its deadline, the
+# reason named. (The stand-in clock gives up on its own after 10 hours.)
+on() {
+    case "$2" in
+        *fleet.log) echo "brew: still downloading" ;;
+    esac
+}
+sleep() {
+    SECONDS=$((SECONDS + ${1%.*} + 1))
+    [ "$SECONDS" -lt 36000 ] || exit 99
+}
+SECONDS=0
+let_go="$(follow_job m4-1 "$fetch_deadline" "$fetch_deadline" 2>&1 >/dev/null; echo "status $? at $SECONDS")"
+check "while readying, a job that answers but runs for an hour is let go" grep -qE '^status 124 at 3[67][0-9]{2}$' <<< "$let_go"
+check "with the reason named" grep -qx 'm4-1: its job did not end within 60 minutes.' <<< "$let_go"
 unset -f sleep
 
 # check_passwords: a refused password is not tried again until it changes.
@@ -197,6 +215,15 @@ touch "$SIM/m/m6-2/fetch_fails"
 check "a next server whose fetch fails is left as it is, the run fails, prod untouched" eval \
     '! sim_fleet update && grep -qx prod "$SIM/m/m4-1/applied" && grep -qx prod "$SIM/m/m6-1/applied" &&
      ! grep -qx prod "$SIM/m/m4-2/applied" && grep -qx m6-2 "$SIM/m/m6-2/applied" && sim_floors'
+
+# A fetch that never ends, though its server answers, is let go at its
+# deadline (a minute here, as the fake sleep waits for nothing).
+sim_setup P0 N0
+touch "$SIM/m/m6-2/fetch_stalls"
+sed -i '' 's/^fetch_deadline=.*/fetch_deadline=60/' "$SIM/pc/fleet"
+check "a next server whose fetch never ends is left as it is, the run fails, the reason named, prod untouched" eval \
+    '! sim_fleet update && grep -qx "  m6-2: its job did not end within 1 minutes." "$SIM/out" && grep -qx m6-2 "$SIM/m/m6-2/applied" &&
+     grep -qx prod "$SIM/m/m4-1/applied" && grep -qx prod "$SIM/m/m6-1/applied" && sim_floors'
 
 # A prod server gone: the servers out of prod on prod's commit join it; on
 # another commit they can't, as nothing builds it there.

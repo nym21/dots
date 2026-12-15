@@ -124,10 +124,12 @@ EOF
 # How long a server may take to serve again: a macOS upgrade, or Bitview
 # recomputing what a new version changed, which can take hours.
 ready_timeout=$((12 * 3600))
-# How long a server may go unanswered while it readies, which restarts
-# nothing, so one that stops answering is left out within the hour, rather
-# than holding every other server's update for 12.
-fetch_timeout=3600
+# How long a server's fetch, or its download of a macOS update, may take in
+# all, answering or not: it restarts nothing, so one that stalls is left out
+# within the hour, rather than holding every other server's update and the
+# fleet lock for 12. The longest of 636 fetches (2026-11-12 to 11-30) took
+# 10 minutes, the median 13 seconds.
+fetch_deadline=3600
 # Where a server's own tunnel reaches its site: SERVER.$DOMAIN.
 DOMAIN=bitview.space
 SITE=http://localhost:3110
@@ -277,9 +279,10 @@ wait_serving() {
 # Run COMMAND on SERVER as a job of its own, with server/job.sh, which
 # finishes there whatever happens to this Mac or the connection, as when it
 # sleeps. One at a time: an earlier job still running, as of a run cut short
-# here, ends first.
+# here, ends first, for up to WAIT seconds, by default as long as it may take
+# to serve again.
 detach() {
-    local start="$SECONDS" status waiting=''
+    local start="$SECONDS" wait="${3:-$ready_timeout}" status waiting=''
     hold "$1"
     while :; do
         status=0
@@ -287,8 +290,8 @@ detach() {
         [ "$status" -eq 3 ] || return "$status"
         [ -n "$waiting" ] || echo "$1: an earlier job of fleet's still runs there; waiting for it to end..."
         waiting=1
-        if [ $((SECONDS - start)) -ge "$ready_timeout" ]; then
-            echo "$1: an earlier job of fleet's still runs there after $((ready_timeout / 3600)) hours." >&2
+        if [ $((SECONDS - start)) -ge "$wait" ]; then
+            echo "$1: an earlier job of fleet's still runs there after $((wait / 60)) minutes." >&2
             return 1
         fi
         sleep 10
@@ -297,11 +300,16 @@ detach() {
 
 # Show the output of the job detach started on SERVER as it comes, through lost
 # connections, until it ends, and return its status: a failure when it ended
-# without one, as in a restart, or when SERVER stops answering for TIMEOUT
-# seconds, by default as long as it may take to serve again.
+# without one, as in a restart, when SERVER stops answering for TIMEOUT
+# seconds, by default as long as it may take to serve again, or when the job
+# runs on for TOTAL seconds, if given, however it answers, which is status 124.
 follow_job() {
-    local server="$1" timeout="${2:-$ready_timeout}" shown=0 lines status='' answered="$SECONDS"
+    local server="$1" timeout="${2:-$ready_timeout}" total="${3:-}" shown=0 lines status='' answered="$SECONDS" start="$SECONDS"
     while [ -z "$status" ]; do
+        if [ -n "$total" ] && [ $((SECONDS - start)) -ge "$total" ]; then
+            echo "$server: its job did not end within $((total / 60)) minutes." >&2
+            return 124
+        fi
         sleep 2
         if ! lines="$(on "$server" "tail -n +$((shown + 1)) ~/Library/Logs/dots/fleet.log" 2>/dev/null)"; then
             if [ $((SECONDS - answered)) -ge "$timeout" ]; then
@@ -984,13 +992,15 @@ macos_note() {
 }
 
 # Download on SERVER the macOS update ship fetch found but could not get
-# without the password, lent it, as a job of its own. It never fails the
-# fetch: the install downloads it too.
+# without the password, lent it, as a job of its own. A download that fails
+# does not fail the fetch: the install downloads it too.
 download_macos() {
     grep -q '^Could not download macOS .* without the password' "$work/fetch.$1" || return 0
     grep -qx "$1" "$work/checked" 2>/dev/null || return 0
-    if lend_password "$1" && detach "$1" "$MACOS_UPDATE --download"; then
-        follow_job "$1" "$fetch_timeout" || true
+    if lend_password "$1" && detach "$1" "$MACOS_UPDATE --download" "$fetch_deadline"; then
+        # (A download still running at its deadline fails the fetch: the update
+        # that follows would wait for it with the server's tunnels down.)
+        follow_job "$1" "$fetch_deadline" "$fetch_deadline" || [ "$?" -ne 124 ]
     fi
 }
 
@@ -1011,8 +1021,8 @@ fetch() {
         {
             on "$server" 'git -C ~/Developer/dots pull -q --ff-only' &&
                 on "$server" "bash -c 'mkdir -p ~/.config/dots && echo $url > ~/.config/dots/public-url'" &&
-                detach "$server" "nice -n 10 $SHIP fetch" &&
-                follow_job "$server" "$fetch_timeout" &&
+                detach "$server" "nice -n 10 $SHIP fetch" "$fetch_deadline" &&
+                follow_job "$server" "$fetch_deadline" "$fetch_deadline" &&
                 download_macos "$server"
         } >"$work/fetch.$server" 2>&1 &
         pids+=("$!")
