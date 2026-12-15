@@ -43,12 +43,15 @@ set -euo pipefail
 #                              and when below its floor, from their tunnels.log
 #   fleet purge [SERVER...]    purge Cloudflare's cache of the servers' hostnames
 #   fleet health               fleet join, then log and report what fails, hourly
-#   fleet borrow [--all] [CPU] the server (of CPU, m4 or m6) to lend for heavy work
+#   fleet borrow [--all] [--keep SERVER] [CPU]
+#                              the server (of CPU, m4 or m6) to lend for heavy work
 #                              now, changing nothing: out of prod first, then from
 #                              the site with the most prod servers to spare, this
 #                              Mac's site, the least loaded; 75 when none can be.
-#                              The work then runs under its lock (SERVER-lock run),
-#                              whose grant takes it out of prod (fleet leave)
+#                              --keep: SERVER unless more than load ranks another
+#                              above it. The work then runs under its lock
+#                              (SERVER-lock run), whose grant takes it out of prod
+#                              (fleet leave)
 #
 # Sites: the servers sit on different home networks, which can change at any
 # time, so each server's site is read live, as macOS names its network: the
@@ -143,7 +146,7 @@ cf() {
 }
 
 usage() {
-    echo "Usage: fleet init | status | update | restart | reboot | shutdown [--force] [SERVER...] | leave SERVER... | join | serve SERVER... | floor | purge [SERVER...] | role [SERVER] | borrow [--all] [CPU] | tunnels [--force] | rotate TUNNEL... | log [SINCE] | health" >&2
+    echo "Usage: fleet init | status | update | restart | reboot | shutdown [--force] [SERVER...] | leave SERVER... | join | serve SERVER... | floor | purge [SERVER...] | role [SERVER] | borrow [--all] [--keep SERVER] [CPU] | tunnels [--force] | rotate TUNNEL... | log [SINCE] | health" >&2
     exit 1
 }
 
@@ -2004,8 +2007,9 @@ watch() {
 # loaded per core. With --all, every server, best first, and why it is lent or
 # not. 75, naming why, when none can be.
 borrow() {
-    local all='' server other tunnel why bad mine site in spare here load prod rows
+    local all='' keep='' server other tunnel why bad mine site in spare here load prod rows
     [ "${1:-}" != --all ] || { all=1; shift; }
+    [ "${1:-}" != --keep ] || { keep="${2:?}"; shift 2; }
     work="$(mktemp -d)"
     trap 'rm -rf "$work"' EXIT
     roles
@@ -2037,17 +2041,19 @@ borrow() {
         fi
         bad=1
         [ "${why%%:*}" != lent ] || bad=0
-        printf '%d %d %d %d %s %s\t%s\n' "$bad" "$in" "$((in ? -spare : 0))" "$here" "${load:-9}" "$server" "$why"
-    done | sort -s -k1,1n -k2,2n -k3,3n -k4,4n -k5,5g)"
+        other=1
+        [ "$server" != "$keep" ] || other=0
+        printf '%d %d %d %d %d %s %s\t%s\n' "$bad" "$in" "$((in ? -spare : 0))" "$here" "$other" "${load:-9}" "$server" "$why"
+    done | sort -s -k1,1n -k2,2n -k3,3n -k4,4n -k5,5n -k6,6g)"
     if [ -n "$all" ]; then
-        awk -F '\t' '{ split($1, f, " "); printf "%-6s %s\n", f[6], $2 }' <<< "$rows"
+        awk -F '\t' '{ split($1, f, " "); printf "%-6s %s\n", f[7], $2 }' <<< "$rows"
     fi
     if [ "$(head -c 1 <<< "$rows")" != 0 ]; then
-        [ -n "$all" ] || awk -F '\t' '{ split($1, f, " "); printf "%s: %s\n", f[6], $2 }' <<< "$rows" >&2
+        [ -n "$all" ] || awk -F '\t' '{ split($1, f, " "); printf "%s: %s\n", f[7], $2 }' <<< "$rows" >&2
         echo "No server can be lent now." >&2
         exit 75
     fi
-    [ -n "$all" ] || head -1 <<< "$rows" | awk -F '\t' '{ split($1, f, " "); print f[6] }'
+    [ -n "$all" ] || head -1 <<< "$rows" | awk -F '\t' '{ split($1, f, " "); print f[7] }'
 }
 
 [ "$#" -ge 1 ] || usage
@@ -2121,7 +2127,7 @@ case "$command" in
         serve_prod "$@"
         ;;
     borrow)
-        [ "$#" -le 2 ] || usage
+        [ "$#" -le 4 ] || usage
         borrow "$@"
         ;;
     floor)
