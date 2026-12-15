@@ -30,7 +30,10 @@ set -euo pipefail
 #                              when someone else was just granted one
 #   fleet update [SERVER...]   bring the systems of the servers out of prod up to
 #                              date, Bitview left as installed, and give prod to
-#                              the servers that serve what prod's branch names
+#                              the servers that serve what prod's branch names;
+#                              all out of prod by default, and one named that
+#                              serves prod leaves it for its own work (restart's
+#                              way) and takes it back once it serves
 #   fleet restart [SERVER...]  stop and start the servers' workloads cleanly
 #   fleet reboot [SERVER...]   restart the servers themselves, cleanly, in turn
 #   fleet shutdown [SERVER...] turn them off, cleanly, in turn
@@ -1298,8 +1301,8 @@ update() {
     roles
     unserved || incomplete=1
     for server in $(order "$@"); do
-        if [ "$(role_of "$server")" != next ]; then
-            [ "$#" -eq 0 ] || echo "$server serves prod, so it updates once out of it (fleet leave, as a release's install)."
+        if [ "$(role_of "$server")" != next ] && [ "$#" -eq 0 ]; then
+            : # (Prod's servers update out of prod, as a release's install; named, one leaves it in update_servers, down, as restart's.)
         elif [ -z "${force:-}" ] && held "$server"; then
             echo "$server is held for timed work: left alone."
         else
