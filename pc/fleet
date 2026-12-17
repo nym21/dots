@@ -83,7 +83,9 @@ set -euo pipefail
 # fleet-build/release.mjs, which moves them with fleet serve, one version
 # serving), as a build beside a serving Bitview stalls it
 # (brain notes stalls-20261123). Prod's tunnels keep their floor (fleet.conf)
-# of servers at prod's commit holding them ready at every step: a server
+# of servers at prod's commit holding them ready at every step, but in a
+# release's round (fleet serve, its one command), where one may serve while
+# the others install (the owner's rule of 12-17, for releases alone): a server
 # leaves only while the others, counted just before, number at least that,
 # and none gains while fewer than that would hold them at prod's commit after
 # it. So when prod's branch moves to a commit the floor of servers serve, they take
@@ -542,14 +544,24 @@ in_state() {
 }
 
 # How many servers must keep TUNNEL ready at every step: one of prod's,
-# fleet.conf's floor, at prod's commit (current); a server's own, one; any
-# other none.
+# fleet.conf's floor, at prod's commit (current), but one in a release's
+# round; a server's own, one; any other none.
+round=''
 floor() {
-    awk -v tunnel="$1" '
-        $1 == "floor" { least = $2 }
+    awk -v tunnel="$1" -v round="$round" '
+        $1 == "floor" { least = round ? 1 : $2 }
         $1 == "servers" { for (i = 2; i <= NF; i++) if ($i == tunnel) own = 1 }
         $1 == "role" && $2 == "prod" { for (i = 3; i <= NF; i++) if ($i == tunnel) prod = 1 }
         END { print (prod ? least : own ? 1 : 0) }' "$CONF"
+}
+# Whether a release holds a server (release.mjs's lock, which its end or death
+# lets go): its round, prod on fewer than its floor on purpose.
+in_round() {
+    local server
+    for server in $(servers); do
+        case "$(holder "$server")" in release-mjs-*) return 0 ;; esac
+    done
+    return 1
 }
 
 # The servers SERVER... that hold TUNNEL ready and may take it (current), from
@@ -1544,6 +1556,7 @@ join_prod() {
 # the release read it) is not given back: 75, and the release reads again.
 serve_prod() {
     local server role tunnel why
+    round=1
     tunnel="$(role_tunnels prod | cut -d ' ' -f 1)"
     [ "$#" -ge "$(floor "$tunnel")" ] || { echo "$tunnel can't be served by $* alone, under its floor of $(floor "$tunnel")." >&2; exit 1; }
     lock
@@ -1993,6 +2006,8 @@ health() {
         rm -rf "$dir"
         return 1
     fi
+    # (A release's round, one serving while it installs the others, is no failure; none serving is.)
+    ! in_round || round=1
     for tunnel in $(role_tunnels prod); do
         ready="$(grep -lx "$tunnel ready" "$dir"/* 2>/dev/null | wc -l | tr -d ' ')"
         need="$(floor "$tunnel")"

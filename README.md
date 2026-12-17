@@ -217,7 +217,9 @@ tunnels' tokens.
 commit, and a server's own tunnel one, at every step of every `fleet`
 command: a server leaves a tunnel only while the others holding it ready,
 counted just before, number at least its floor, so prod has two servers
-throughout a flip, and a prod server never restarts. Desired is the roles
+throughout a flip, and a prod server never restarts. A release's round
+(`fleet serve`, its one command) is the one exception: one may serve while
+the others install (the owner's rule of 12-17, for releases alone). Desired is the roles
 alone; what each server holds is what its
 tunnels run, which `fleet` reads from all of them before each step, so a run
 stopped at any moment and run again starts from there, with nothing to resume.
@@ -384,8 +386,8 @@ how many serve prod's tunnel against its floor. It also fails a server serving
 and free yet out of prod, whatever it runs (one a release or bench left on
 another commit, killed before its own put it back, included), and a keep
 `fleet status` calls loud.
-A failure that lasts 3 hours reaches the owner: prod's tunnel below its floor,
-as when one of its servers fails, by one text (brain's `ping --now`) at
+A failure that lasts 3 hours reaches the owner: prod's tunnel below its floor
+(one while a release holds a server, in its round), as when one of its servers fails, by one text (brain's `ping --now`) at
 its start and one when it recovers; a server failing by one line in brain's
 `todo/dots.md`, kept while it lasts. Held and catching up are no failures, and
 nothing is kept while no server answers, as when this Mac is offline.

@@ -420,7 +420,7 @@ check "a leave of a server out of prod while another fleet run holds fleet's loc
 rm -rf "${dots_state:?}/fleet.lock"
 check "and once that run ends: 0, said" eval 'sim_fleet leave m6-2 && grep -q "m6-2 is out of prod" "$SIM/out"' 
 
-in_prod() { [ "$(tail -n 1 "$EVENTS" | sed 's/.*prod: //')" = "$1" ] && sim_floors; }
+in_prod() { [ "$(tail -n 1 "$EVENTS" | sed 's/.*prod: //')" = "$1" ] && sim_floors "${2:-}"; }
 # fleet serve: prod to exactly those named, whatever prod's branch names (a release's moves).
 sim_four P0
 sim_hold m4-2 release-mjs-1
@@ -437,7 +437,6 @@ sim_hold m6-1 bench
 check "one out of prod that someone else holds is not given it: 75, nothing changed" eval 'status_is 75 sim_fleet serve m4-2 m6-1 && in_prod "m4-2@P1 m6-2@P1"'
 sim_hold m6-1
 sim_hold m6-2
-check "fewer than the floor is refused, nothing changed" eval '! sim_fleet serve m4-2 && in_prod "m4-2@P1 m6-2@P1"'
 echo 9 > "$SIM/m/m6-1/down"
 check "and so is one that does not serve" eval '! sim_fleet serve m4-2 m6-1 && in_prod "m4-2@P1 m6-2@P1"'
 
@@ -502,34 +501,57 @@ touch "$SIM/m/m6-1/unreachable"
 sim_fleet leave m4-2 > /dev/null
 check "one dead, one out: a second leave waits (75), the floor of 2" status_is 75 sim_fleet leave m6-2
 
-# Any count, on fleet.conf's floor: fleet serve moves prod as release.mjs
-# asks, taking a site's only server when it asks (the owner's rule of 12-17:
-# every site of two or more keeps one serving).
-sim_servers P0 m4-1:a m4-2:b
-sim_hold m4-2 release-mjs-1
-check "a release's serve of one: the other leaves for its install, its site said loudly" eval \
-    'sim_fleet serve m4-1 && in_prod "m4-1@P0" && grep -q "prod leaves the only server of site b, for a release" "$SIM/out"'
-sim_install P1 m4-2
-echo P1 > "$SIM/m/m4-2/running"
-check "then they swap: the new one takes prod, the old one leaves" eval 'sim_fleet serve m4-2 && in_prod "m4-2@P1"'
-check "and both serve once both run it" eval \
-    'sim_install P1 m4-1 && echo P1 > "$SIM/m/m4-1/running" && sim_fleet serve m4-1 m4-2 && in_prod "m4-1@P1 m4-2@P1"'
-sim_hold m4-2
+# Any count. Outside a release's round prod keeps its floor of 2; in one (fleet serve, a release holding the others)
+# one may serve while the others install (the owner's rule of 12-17, for releases alone). State x event, two servers:
+#   both serve:                a leave or borrow of either waits (75), an update keeps both in prod; one crashed:
+#                              health fails prod, 1 of 2
+#   round 1 (m4-2 held):       the release's serve of m4-1; the hourly join keeps m4-2 out; health is fine; a leave of
+#                              m4-1 waits; m4-1 crashed: health fails prod, 0 of 1
+#   swapped (m4-1 free, P0):   a fleet tunnels or join keeps prod on m4-2 at P1, never back to P0
+#   round 2 (m4-1 held, P1):   health is fine; the join keeps m4-1 out; both serve once both run P1
+failed() { rm -rf "${dots_state:?}/failing"; sim_fleet health > /dev/null; [ "$(cut -f 2 "$dots_state/failing/prod.prod" 2>/dev/null | cut -d '(' -f 1)" = "$1" ]; }
+sim_servers P0 m4-1:a m4-2:a
+check "both serving at one site: a leave waits (75), the floor of 2" eval 'status_is 75 sim_fleet leave m4-2 && grep -qx prod "$SIM/m/m4-2/applied"'
+check "nor is either lent" status_is 75 sim_fleet borrow
+check "an update readies it in prod, never out" eval 'sim_fleet update m4-2 && grep -qx prod "$SIM/m/m4-2/applied" && grep -qx prod "$SIM/m/m4-1/applied"'
 sim_servers P0 m4-1:a m4-2:b
 check "a bench never empties a site: a leave of either waits (75)" eval \
     'status_is 75 sim_fleet leave m4-2 && status_is 75 sim_fleet leave m4-1 && grep -qx prod "$SIM/m/m4-1/applied" && grep -qx prod "$SIM/m/m4-2/applied"'
-sim_servers P0 m4-1:a m4-2:a
-check "two at one site: one leaves, one serves, 0" eval 'sim_fleet leave m4-2 && in_prod "m4-1@P0"'
-check "the last never leaves (75)" eval 'status_is 75 sim_fleet leave m4-1 && in_prod "m4-1@P0"'
+touch "$SIM/m/m4-2/unreachable"
+check "one crashed, no release: health fails prod, 1 of its 2" failed "prod has 1 of its 2 servers serving "
+rm "$SIM/m/m4-2/unreachable"
+sim_hold m4-2 release-mjs-1
+check "round 1: the release's serve of one, the other out for its install, its site said loudly" eval \
+    'sim_fleet serve m4-1 && in_prod "m4-1@P0" 1 && grep -q "prod leaves the only server of site b, for a release" "$SIM/out"'
+check "the hourly join keeps the held one out" eval 'sim_fleet join && in_prod "m4-1@P0" 1'
+check "health: no failure" failed ""
+check "a leave of the one serving waits (75)" eval 'status_is 75 sim_fleet leave m4-1 && in_prod "m4-1@P0" 1'
+touch "$SIM/m/m4-1/unreachable"
+check "the one serving crashed: health fails prod, 0 of 1" failed "prod has 0 of its 1 servers serving "
+rm "$SIM/m/m4-1/unreachable"
+sim_install P1 m4-2
+echo P1 > "$SIM/m/m4-2/running"
+check "the swap: the new one takes prod, the old one leaves" eval 'sim_fleet serve m4-2 && in_prod "m4-2@P1" 1'
+sim_hold m4-2
+check "swapped, prod's branch not yet moved: a fleet tunnels keeps the new one, never back to the old" eval \
+    'sim_fleet tunnels; in_prod "m4-2@P1" 1'
+check "nor does the hourly join" eval 'sim_fleet join && in_prod "m4-2@P1" 1'
+echo P1 > "$SIM/pin.prod"
+sim_hold m4-1 release-mjs-1
+check "round 2: health, no failure" failed ""
+check "the hourly join keeps the held one out" eval 'sim_fleet join && in_prod "m4-2@P1" 1'
+check "and both serve once both run it" eval \
+    'sim_install P1 m4-1 && echo P1 > "$SIM/m/m4-1/running" && sim_fleet serve m4-1 m4-2 && in_prod "m4-1@P1 m4-2@P1" 1'
+sim_hold m4-1
 sim_servers P0 m4-1:a m6-1:b m4-2:a
 check "a release's serve of one at a site, the others leaving, one of them the last at its site" eval \
-    'sim_fleet serve m4-1 && in_prod "m4-1@P0"'
+    'sim_fleet serve m4-1 && in_prod "m4-1@P0" 1'
 sim_servers P0 m4-1:a m6-1:b m4-2:c
 check "three at three sites: a release's serve of one takes two sites' only servers at once" eval \
-    'sim_fleet serve m4-1 && in_prod "m4-1@P0" && grep -q "only server of site b c, for a release" "$SIM/out"'
+    'sim_fleet serve m4-1 && in_prod "m4-1@P0" 1 && grep -q "only server of site b c, for a release" "$SIM/out"'
 sim_servers P0 m4-1:a m6-1:a m4-2:a m6-2:a
 check "four at one site: a release's serve of one, the three others leaving for their install" eval \
-    'sim_fleet serve m4-1 && in_prod "m4-1@P0"'
+    'sim_fleet serve m4-1 && in_prod "m4-1@P0" 1'
 sim_servers P0 m4-1:a m6-1:b m4-2:a m6-2:b
 check "a serve that empties a site of two is refused" eval \
     '! sim_fleet serve m4-1 m4-2 && grep -q "may stay there" "$SIM/out" && grep -qx prod "$SIM/m/m6-1/applied"'
