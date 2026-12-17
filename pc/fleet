@@ -1902,6 +1902,7 @@ init() {
 #   fails, no streak                -> its streak begins
 #   fails, under $persist           -> what it is now is kept, nothing said
 #   fails past $persist             -> texted (a prod tunnel) or the line
+#   prod with none serving          -> texted at the first check
 #   the text fails to send          -> no mark: tried again at the next check
 #   fine again                      -> the streak ends; one text if texted
 #   no server answers, as offline   -> nothing changes
@@ -1915,12 +1916,13 @@ stamp() {
     date '+%Y-%m-%d %H:%M'
 }
 
-# SUBJECT fails as WHAT: its streak goes on, or begins now.
+# SUBJECT fails as WHAT: its streak goes on, or begins now. NOW (1) says it
+# is texted at once, without the persist.
 failing() {
     local since
     mkdir -p "$FAILING"
     since="$(cut -f 1 "$FAILING/$1" 2>/dev/null || date +%s)"
-    printf '%s\t%s\n' "$since" "$2" > "$FAILING/$1"
+    printf '%s\t%s\t%s\n' "$since" "$2" "${3:-}" > "$FAILING/$1"
 }
 fine() {
     rm -f "$FAILING/$1"
@@ -1933,7 +1935,7 @@ text() {
 
 # Say what has failed for $persist, and what texted is fine again.
 report() {
-    local file subject since what line=''
+    local file subject since what now line=''
     for file in "$FAILING"/*; do
         [ -f "$file" ] || continue
         subject="${file##*/}"
@@ -1941,8 +1943,8 @@ report() {
             if [ ! -e "${file%.texted}" ] && text "fleet: fine again: $(cat "$file")"; then rm -f "$file"; fi
             continue
         fi
-        IFS=$'\t' read -r since what < "$file"
-        [ $(($(date +%s) - since)) -ge "$persist" ] || continue
+        IFS=$'\t' read -r since what now < "$file"
+        [ "$now" = 1 ] || [ $(($(date +%s) - since)) -ge "$persist" ] || continue
         what="$what, since $(date -r "$since" '+%-d %b %H:%M')"
         if [ "${subject#prod.}" != "$subject" ]; then
             if [ ! -e "$file.texted" ] && text "fleet: $what. See ~/Library/Logs/fleet-health.log on the Mac."; then
@@ -2013,7 +2015,7 @@ health() {
         need="$(floor "$tunnel")"
         states="$states; $tunnel $ready/$need"
         if [ "$ready" -lt "$need" ]; then
-            failing "prod.$tunnel" "$tunnel has $ready of its $need servers serving ($(sed 's/;.*//' <<< "$states"))"
+            failing "prod.$tunnel" "$tunnel has $ready of its $need servers serving ($(sed 's/;.*//' <<< "$states"))" "$((ready == 0))"
         else
             fine "prod.$tunnel"
         fi

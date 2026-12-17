@@ -558,6 +558,34 @@ check "a serve that empties a site of two is refused" eval \
 sim_servers P0 m4-1:a
 check "one server never leaves" eval 'status_is 75 sim_fleet leave m4-1 && grep -qx prod "$SIM/m/m4-1/applied"'
 
+# Prod with no server serving is texted at the first health run; below its floor, or any other failure, keeps the persist.
+# (brain's ping, faked, records its texts.)
+texts() {
+    rm -rf "${dots_state:?}/failing" "$SIM/texts"
+    mkdir -p "$SIM/home/Developer/brain/tools"
+    printf '#!/bin/bash\necho "$2" >> "$SIM/texts"\n' > "$SIM/home/Developer/brain/tools/ping"
+    chmod +x "$SIM/home/Developer/brain/tools/ping"
+    sim_fleet health > /dev/null
+    [ -s "$SIM/texts" ] || return 1
+}
+sim_servers P0 m4-1:a m4-2:b
+touch "$SIM/m/m4-1/unreachable"
+echo 9 > "$SIM/m/m4-2/down"
+check "two down, no release: prod texted at the first health run" texts
+echo 0 > "$SIM/m/m4-2/down"
+check "one down, no release: below its floor, kept for the persist, no text" fails texts
+rm "$SIM/m/m4-1/unreachable"
+touch "$SIM/m/m4-2/unreachable"
+sim_hold m4-2 release-mjs-1
+check "a release's round, the other serving: silent" fails texts
+rm "$SIM/m/m4-2/unreachable"
+touch "$SIM/m/m4-1/unreachable" "$SIM/m/m4-2/unreachable"
+check "a release's round, the one serving down: texted at the first run" texts
+rm "$SIM/m/m4-1/unreachable" "$SIM/m/m4-2/unreachable"
+sim_hold m4-2
+check "prod fine again: the text of its recovery, the streak ended" eval \
+    'sim_fleet health > /dev/null && grep -q "fine again" "$SIM/texts" && [ -z "$(ls "$dots_state/failing")" ]'
+
 # A server out of prod on another commit, free (a release killed before it put it back): health's alarm.
 sim_four P0
 sim_fleet leave m6-2 > /dev/null
