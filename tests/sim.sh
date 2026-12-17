@@ -193,12 +193,13 @@ for tool in ssh scp curl cf; do
 done
 
 
-# The four minis: m4-1 and m6-1 serving prod at PROD, with prod's tunnel,
-# m4-2 and m6-2 out of it at NEXT; each with its own.
+# The four minis, fleet.conf's servers: m4-1 and m6-1 serving prod at PROD,
+# with prod's tunnel, m4-2 and m6-2 out of it at NEXT; each with its own.
 sim_setup() {
     rm -rf "$SIM"
     mkdir -p "$SIM/pc" "$SIM/home"
-    cp "$REPO/pc/fleet" "$REPO/pc/fleet.conf" "$SIM/pc/"
+    cp "$REPO/pc/fleet" "$SIM/pc/"
+    sed 's/^servers .*/servers  m4-1 m6-1 m4-2 m6-2/' "$REPO/pc/fleet.conf" > "$SIM/pc/fleet.conf"
     for name in prod m4-1 m4-2 m6-1 m6-2; do
         echo "$name $(printf '{"t":"id-%s"}' "$name" | base64)"
     done > "$SIM/pc/.tunnels"
@@ -236,9 +237,10 @@ sim_fleet() {
     set +m
     return "$status"
 }
-# Whether every snapshot kept prod at two servers.
+# Whether every snapshot kept prod at its floor of servers (fleet floor).
 sim_floors() {
-    awk -F ' [|] ' '{ for (i = 2; i <= NF; i++) { split($i, f, ":"); if (split(f[2], h, " ") < 2) bad = 1 } }
+    awk -v least="$(PATH="$FAKES:$PATH" HOME="$SIM/home" "$SIM/pc/fleet" floor)" -F ' [|] ' '
+        { for (i = 2; i <= NF; i++) { split($i, f, ":"); if (split(f[2], h, " ") < least) bad = 1 } }
         END { exit bad }' "$SIM/events"
 }
 # Whether the servers PROD (a list) serve prod at prod's pin, and the others
@@ -275,6 +277,19 @@ sim_install() {
         echo "$version" > "$SIM/m/$server/installed"
         echo "next $version" > "$SIM/m/$server/mode"
     done
+}
+
+# Exactly SERVER:SITE..., fleet.conf's servers, each serving prod at P.
+sim_servers() {
+    local version="$1" server
+    shift
+    sim_setup "$version" "$version"
+    rm -rf "${SIM:?}/m"
+    for server; do
+        sim_mini "${server%:*}" prod "$version" prod
+        echo "${server#*:}" > "$SIM/m/${server%:*}/site"
+    done
+    sed -i '' "s/^servers .*/servers  $(printf '%s\n' "$@" | cut -d : -f 1 | xargs)/" "$SIM/pc/fleet.conf"
 }
 
 # All four at P serving prod.

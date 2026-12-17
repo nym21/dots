@@ -502,6 +502,38 @@ touch "$SIM/m/m6-1/unreachable"
 sim_fleet leave m4-2 > /dev/null
 check "one dead, one out: a second leave waits (75), the floor of 2" status_is 75 sim_fleet leave m6-2
 
+# Any count: the floor is fleet.conf's, at most half the servers and at least
+# one, so a release's install leaves it serving; fleet serve then moves prod
+# as release.mjs asks, one site serving alone when the floor is fewer than the sites.
+sim_servers P0 m4-1:a m4-2:b
+check "two servers at two sites: a floor of one" eval 'sim_fleet floor && [ "$(cat "$SIM/out")" = 1 ]'
+sim_hold m4-2 release-mjs-1
+check "a release's serve of one: the other leaves for its install, its site said loudly" eval \
+    'sim_fleet serve m4-1 && in_prod "m4-1@P0" && grep -q "site b loses its last server holding prod: m4-2 for a release.s install" "$SIM/out"'
+sim_install P1 m4-2
+echo P1 > "$SIM/m/m4-2/running"
+check "then they swap: the new one takes prod, the old one leaves" eval 'sim_fleet serve m4-2 && in_prod "m4-2@P1"'
+check "and both serve once both run it" eval \
+    'sim_install P1 m4-1 && echo P1 > "$SIM/m/m4-1/running" && sim_fleet serve m4-1 m4-2 && in_prod "m4-1@P1 m4-2@P1"'
+sim_hold m4-2
+sim_servers P0 m4-1:a m4-2:b
+check "a bench never empties a site: a leave of either waits (75)" eval \
+    'status_is 75 sim_fleet leave m4-2 && status_is 75 sim_fleet leave m4-1 && grep -qx prod "$SIM/m/m4-1/applied" && grep -qx prod "$SIM/m/m4-2/applied"'
+sim_servers P0 m4-1:a m4-2:a
+check "two at one site: one leaves, one serves, 0" eval 'sim_fleet leave m4-2 && in_prod "m4-1@P0"'
+check "the last never leaves (75)" eval 'status_is 75 sim_fleet leave m4-1 && in_prod "m4-1@P0"'
+sim_servers P0 m4-1:a m6-1:b m4-2:a
+check "three servers: a floor of one, so two can install and take prod over together" eval \
+    'sim_fleet floor && [ "$(cat "$SIM/out")" = 1 ]'
+check "a release's serve of one at a site, the others leaving, one of them the last at its site" eval \
+    'sim_fleet serve m4-1 && in_prod "m4-1@P0"'
+sim_servers P0 m4-1:a m6-1:b m4-2:a
+check "a serve of two that empties a site whose server could stay is refused" eval \
+    '! sim_fleet serve m4-1 m4-2 && grep -q "though m6-1 may stay there" "$SIM/out"'
+sim_servers P0 m4-1:a
+check "one server: a floor of one, so it never leaves" eval \
+    'sim_fleet floor && [ "$(cat "$SIM/out")" = 1 ] && status_is 75 sim_fleet leave m4-1 && grep -qx prod "$SIM/m/m4-1/applied"'
+
 # A server out of prod on another commit, free (a release killed before it put it back): health's alarm.
 sim_four P0
 sim_fleet leave m6-2 > /dev/null

@@ -64,8 +64,10 @@ set -euo pipefail
 # restart, reboot, shutdown, and a lock's grant through leave) passes the one
 # check, keeps_floor. A site may lose its last only when that server must go:
 # for its own work (update, restart, reboot, shutdown), last in the run, or as
-# prod moves to a commit it does not run; one site at a time, said loudly.
-# Leave, borrow and any other convenience never empty one.
+# prod moves to a commit it does not run, or for a release's install when the
+# servers fleet serve names are fewer than the sites (two servers at two
+# sites: one serves alone while the other installs); one site at a time, said
+# loudly. Leave, borrow and any other convenience never empty one.
 #
 # update, restart, reboot, shutdown and tunnels take brain's lock for timed
 # work on each server before they change it, and stop at one someone holds,
@@ -79,11 +81,13 @@ set -euo pipefail
 # workstation for each CPU and installs it on servers out of prod (brain's
 # fleet-build/release.mjs, which moves them with fleet serve: with one off, the
 # two commits serve together), as a build beside a serving Bitview stalls it
-# (brain notes stalls-20261123). Prod's tunnels keep their floor (fleet.conf)
-# of servers at prod's commit holding them ready at every step: a server
+# (brain notes stalls-20261123). Prod's tunnels keep their floor (fleet.conf's,
+# at most half the servers it lists, so the others can install and take prod
+# over as a whole: two servers keep one) of servers at prod's commit holding
+# them ready at every step: a server
 # leaves only while the others, counted just before, number at least that,
 # and none gains while fewer than that would hold them at prod's commit after
-# it. So when prod's branch moves to a commit two servers serve, they take
+# it. So when prod's branch moves to a commit the floor of servers serve, they take
 # prod and the others leave together (a flip, seconds); pushed back to what
 # the others still serve, it flips back. An update readies the servers out of
 # prod at once (Homebrew, Rust, Rex, macOS: everything but Bitview), then
@@ -487,7 +491,7 @@ qualifies() {
 # kept: prod's floor comes first), and one someone waits for whose site has
 # no other (at least one a site, keeps_sites), else for those holding prod's
 # tunnel ready, which keep it until enough serve the pin (a flip waits for
-# two); next for the others. Nothing is kept between runs, so an interrupted
+# the floor); next for the others. Nothing is kept between runs, so an interrupted
 # flip, a rollback (prod's branch moved back) and a prod server gone are all
 # read from the servers; converge then moves the tunnels, keeping the floor.
 assign() {
@@ -539,14 +543,16 @@ in_state() {
 }
 
 # How many servers must keep TUNNEL ready at every step: one of prod's,
-# fleet.conf's floor, at prod's commit (current); a server's own, one; any
-# other none.
+# fleet.conf's floor, at prod's commit (current), but at most half the servers
+# it lists and at least one, so a release can install the others and have them
+# take prod over together, one version serving (two servers: one serves while
+# the other installs); a server's own, one; any other none.
 floor() {
     awk -v tunnel="$1" '
         $1 == "floor" { least = $2 }
-        $1 == "servers" { for (i = 2; i <= NF; i++) if ($i == tunnel) own = 1 }
+        $1 == "servers" { half = int((NF - 1) / 2); for (i = 2; i <= NF; i++) if ($i == tunnel) own = 1 }
         $1 == "role" && $2 == "prod" { for (i = 3; i <= NF; i++) if ($i == tunnel) prod = 1 }
-        END { print (prod ? least : own ? 1 : 0) }' "$CONF"
+        END { if (least > half) least = half; if (least < 1) least = 1; print (prod ? least : own ? 1 : 0) }' "$CONF"
 }
 
 # The servers SERVER... that hold TUNNEL ready and may take it (current), from
@@ -623,12 +629,13 @@ keeps_floor() {
 # now and those gaining it), keeps a server at every site that has one holding
 # it ready now. A site loses its last only when those leaving it must go, as
 # $out says: own, their own work (down); move, prod moving to a commit they do
-# not run (converge, serve); never otherwise (leave, borrow). Then one site at
-# a time, and none while another site already has none, said loudly. It says
-# why not.
+# not run (converge, serve), or in fleet serve a release's install, when fewer
+# servers serve than the sites holding it ready (two servers at two sites);
+# never otherwise (leave, borrow). Then one site at a time, and none while
+# another site already has none (or gains one), said loudly. It says why not.
 out=''
 keeps_sites() {
-    local tunnel="$1" ready leaving emptied bare server why='' may=''
+    local tunnel="$1" ready leaving emptied bare server why='' may='' few=''
     shift
     case " $(role_tunnels prod) " in *" $tunnel "*) ;; *) return 0 ;; esac
     ready="$(in_state "$tunnel" ready | xargs)"
@@ -637,7 +644,9 @@ keeps_sites() {
     emptied="$(minus "$(sites_of $ready)" "$(sites_of "$@")" | xargs)"
     [ -n "$emptied" ] || return 0
     # shellcheck disable=SC2046,SC2086
-    bare="$(minus "$(sites_of $(servers))" "$(sites_of $ready)" | xargs)"
+    bare="$(minus "$(sites_of $(servers))" "$(sites_of $ready "$@")" | xargs)"
+    # shellcheck disable=SC2086
+    [ -z "$served" ] || [ "$#" -ge "$(sites_of $ready | wc -w)" ] || few=1
     # (Each leaving that site must go: one that may stay keeps it.)
     for server in $leaving; do
         [ "$(site_of "$server")" = "$emptied" ] || continue
@@ -645,6 +654,8 @@ keeps_sites() {
             why="$why${why:+, }$server for its own work"
         elif [ "$out" = move ] && ! at_pin "$server" "${served:-$(cat "$work/pin.prod")}"; then
             why="$why${why:+, }$server as prod moves to a commit it does not run"
+        elif [ "$out" = move ] && [ -n "$few" ]; then
+            why="$why${why:+, }$server for a release's install, as $* alone serve"
         else
             may="$may $server"
         fi
@@ -713,7 +724,7 @@ settled() {
 
 # TUNNEL goes to the servers whose role gives it that serve and may take it
 # (current), but only when at least its floor of them would then hold it ready:
-# so prod moves to a new commit once two servers serve it, all at once. Then,
+# so prod moves to a new commit once its floor of servers serve it, all at once. Then,
 # while it keeps its floor without them, those losing it leave it together.
 # Prod held ready by fewer than its floor at its commit is said loudly. A join
 # (gain_only) only gains, and gains none of prod's while it is held ready at
@@ -1521,7 +1532,8 @@ join_prod() {
 
 # Prod's tunnel to exactly SERVER..., all of them or nothing changed: at least
 # the floor, a server at every site that has one in prod unless those there
-# leave for a commit they do not run (keeps_sites), each serving (at the tip
+# leave for a commit they do not run or SERVER... are fewer than those sites
+# (keeps_sites), each serving (at the tip
 # since it started), on the commits they run,
 # whatever prod's branch names. They gain it first, then the others leave, so a
 # release's every join, leave and flip is this one command, its checks the
@@ -2151,7 +2163,7 @@ case "$command" in
         ;;
     floor)
         [ "$#" -eq 0 ] || usage
-        awk '$1 == "floor" { print $2 }' "$CONF"
+        floor "$(role_tunnels prod | cut -d ' ' -f 1)"
         ;;
     *) usage ;;
 esac
