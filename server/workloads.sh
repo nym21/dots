@@ -6,8 +6,8 @@ set -euo pipefail
 # Each runs in its own block of the Rex session "server", under the Rex server, whose Full Disk Access reaches the external volume and
 # survives Rex updates. A workload that fails is logged, with the end of its
 # output, and stays down to be looked at. Meanwhile the tunnels are down, so
-# the other servers serve and Cloudflare's alert about this mini's own tunnel
-# says so. Only the tunnels start again, 10 seconds later, as each of their
+# the other servers serve and the hourly fleet health says so (Cloudflare
+# alerts only on prod's tunnel, down and healthy again). Only the tunnels start again, 10 seconds later, as each of their
 # cloudflareds does on its own. The workloads start again at boot,
 # after rex.sh restarts the Rex server, and on ship start. Before bitcoind or
 # bitviewd stops, stop takes the tunnels down, their last requests done, and
