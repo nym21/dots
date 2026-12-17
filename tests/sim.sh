@@ -199,7 +199,7 @@ sim_setup() {
     rm -rf "$SIM"
     mkdir -p "$SIM/pc" "$SIM/home"
     cp "$REPO/pc/fleet" "$SIM/pc/"
-    sed 's/^servers .*/servers  m4-1 m6-1 m4-2 m6-2/' "$REPO/pc/fleet.conf" > "$SIM/pc/fleet.conf"
+    sed 's/^servers .*/servers  m4-1 m6-1 m4-2 m6-2/; s/^floor .*/floor    2/' "$REPO/pc/fleet.conf" > "$SIM/pc/fleet.conf"
     for name in prod m4-1 m4-2 m6-1 m6-2; do
         echo "$name $(printf '{"t":"id-%s"}' "$name" | base64)"
     done > "$SIM/pc/.tunnels"
@@ -289,7 +289,7 @@ sim_servers() {
         sim_mini "${server%:*}" prod "$version" prod
         echo "${server#*:}" > "$SIM/m/${server%:*}/site"
     done
-    sed -i '' "s/^servers .*/servers  $(printf '%s\n' "$@" | cut -d : -f 1 | xargs)/" "$SIM/pc/fleet.conf"
+    sed -i '' "s/^servers .*/servers  $(printf '%s\n' "$@" | cut -d : -f 1 | xargs)/; s/^floor .*/$(grep '^floor' "$REPO/pc/fleet.conf")/" "$SIM/pc/fleet.conf"
 }
 
 # All four at P serving prod.

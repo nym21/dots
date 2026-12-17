@@ -6,7 +6,7 @@
 # faked, and HOME in the scratch directory.
 # shellcheck disable=SC2034,SC2329 # read by the code under test, and stand-ins
 source "$(dirname "$0")/lib.sh"
-servers='m4-1 m6-1 m4-2 m6-2'
+servers="$(awk '$1 == "servers" { $1 = ""; print }' "$REPO/pc/fleet.conf" | xargs)"
 
 # pc/trex: a copy beside the real fleet.conf, each server's forward running
 # with settings of its own and one to a server gone from fleet.conf.
