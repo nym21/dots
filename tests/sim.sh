@@ -153,7 +153,12 @@ cat > "$FAKES/cf" <<'EOF'
 #!/bin/bash
 case "$1 $2" in
     'auth whoami') echo '{"authenticated":true}' ;;
-    'tunnels list') echo '[]' ;;
+    'tunnels list') cut -d ' ' -f 1 "$SIM/pc/.tunnels" | jq -R . | jq -s 'map({id: ("id-" + .), name: .})' ;;
+    'dns records')
+        # (Each tunnel's hostname pointing at it.)
+        cut -d ' ' -f 1 "$SIM/pc/.tunnels" | jq -R . |
+            jq -s 'map({id: ("dns-" + .), type: "CNAME", name: (. + ".bitview.space"), content: ("id-" + . + ".cfargotunnel.com")})'
+        ;;
     'tunnels connections')
         # (A connector for each machine up whose cloudflared runs the tunnel, answering or not.)
         for holder in "$SIM"/m/*; do
@@ -199,6 +204,8 @@ sim_setup() {
     rm -rf "$SIM"
     mkdir -p "$SIM/pc" "$SIM/home"
     cp "$REPO/pc/fleet" "$SIM/pc/"
+    printf '#!/bin/bash\necho run >> "$SIM/trex"\n' > "$SIM/pc/trex"
+    chmod +x "$SIM/pc/trex"
     sed 's/^servers .*/servers  m4-1 m6-1 m4-2 m6-2/' "$REPO/pc/fleet.conf" > "$SIM/pc/fleet.conf"
     for name in prod m4-1 m4-2 m6-1 m6-2; do
         echo "$name $(printf '{"t":"id-%s"}' "$name" | base64)"

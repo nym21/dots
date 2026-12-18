@@ -96,6 +96,7 @@ ship update    # Update everything and restart what changed; macOS last.
 ship clean     # Free what caches and old builds take; ship update runs it too.
 ship status    # On the workstation: what only you can do, while it is missing.
 fleet init     # On the workstation: what fleet needs from you, once: logins, tunnels, passwords, Rex.
+fleet add m6-1 # On the workstation: bring a server into the fleet; fleet remove takes one out.
 fleet status   # On the workstation: one line per server, its role, and what is due.
 fleet role     # On the workstation: which servers serve prod and which next, and each one's site (its home network).
 fleet borrow   # On the workstation: the server to lend for heavy work now, never prod's last at its site; run it under its lock.
@@ -203,6 +204,16 @@ checks that every server is on the tailnet under its `fleet.conf` name and
 calls itself that; `fleet status` also names a Mac on the tailnet that
 `fleet.conf` lacks.
 
+`fleet.conf` is the fleet, and one command each way changes it; never edit
+its `servers` line by hand. `fleet add SERVER...`, for a server set up as one
+(server/README.md) and on the tailnet under its name, runs what `fleet init`
+does for it, then writes its line, then runs `trex`; it then joins prod like
+any server, once it runs prod's commit. `fleet remove SERVER...` takes it out
+of prod's tunnels first (`fleet leave`: 75, nothing changed, when prod would
+fall below its floor), then, under the same lock, drops its line, then runs
+`trex`, which stops its forward; it keeps its own tunnel, and its hold follows
+`fleet.conf` (brain's `server-lock`).
+
 ### Tunnels
 
 A tunnel is named after what it serves: the site (`prod`),
@@ -280,8 +291,8 @@ for a hold.
 ### Setting up
 
 `fleet init [SERVER...]`, all of them by default, is what `fleet` needs from
-you, once for a new workstation and again after adding a server to
-`fleet.conf`, each part only where it is missing, so a rerun changes nothing.
+you, once for a new workstation (`fleet add` runs it for a new server), each
+part only where it is missing, so a rerun changes nothing.
 In a terminal, in turn:
 
 1. The tailnet: `shared/tailscale.sh` sets up Tailscale's daemon and prints
@@ -379,7 +390,9 @@ fresh boot before a benchmark keeps runs comparable.
 
 One `fleet update`, `restart`, `reboot` or `shutdown` runs at a time: another stops at once.
 `fleet health`, which a LaunchAgent that setup and `ship update` install runs
-hourly, first runs `fleet join` (a server back from timed work), then logs to
+hourly, first runs `fleet join` (a server back from timed work), takes every
+tunnel `fleet.conf` names off any Mac on the tailnet that it lacks (a server
+out of the fleet keeps only its own), then logs to
 `~/Library/Logs/fleet-health.log` one line: what each server does (serving,
 catching up, held by whom, updating, crashed, not serving or unreachable) and
 how many serve prod's tunnel against its floor. It also fails a server serving
@@ -444,8 +457,8 @@ trex --stop  # stop them all until the next trex
 The servers are those in `pc/fleet.conf`, by their Tailscale names. `trex`
 checks a new one once and skips it unless it accepts your SSH key as `mini` and
 runs a Rex server. Each server keeps the port it was first given, in
-`~/Library/Application Support/trex/ports`, so its host stays valid; `fleet init`
-runs `trex` after adding a server to `fleet.conf`. Each forward runs `ssh` as a
+`~/Library/Application Support/trex/ports`, so its host stays valid; `fleet init`,
+`fleet add` and `fleet remove` run `trex`. Each forward runs `ssh` as a
 LaunchAgent that starts at login and reconnects on its own. The Rex app only
 accepts http(s) hosts and Rex has no login on them, so any process on this Mac
 can use the ports to act as the servers' users.

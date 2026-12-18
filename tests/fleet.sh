@@ -594,4 +594,45 @@ sim_fleet health > /dev/null
 check "a free server serving another commit, out of prod: failing out.m6-2, naming its commit" \
     grep -q "m6-2 serves N9, free, yet out of prod" "$dots_state/failing/out.m6-2"
 
+# fleet.conf is the fleet (owner 12-17): in or out is one command, and no Mac out of it holds a tunnel it names.
+# Whether SERVER holds exactly TUNNEL..., and fleet.conf's servers are SERVERS.
+holds() {
+    local server="$1"
+    shift
+    [ "$(sort "$SIM/m/$server/applied" | xargs)" = "$(printf '%s\n' "$@" | sort | xargs)" ]
+}
+members() {
+    [ "$(sed -n 's/^servers  //p' "$SIM/pc/fleet.conf")" = "$1" ]
+}
+# A Mac taken out by hand, still holding prod; another out holding only its own.
+sim_servers P0 m4-1:a m4-2:b
+sim_mini m6-1 next P0 prod
+sim_mini m6-2 next P0
+: > "$EVENTS"
+sim_fleet health > /dev/null
+check "health takes prod off a tailnet Mac out of fleet.conf, which keeps its own tunnel" holds m6-1 m6-1
+check "and touches none that holds only its own" eval 'holds m6-2 m6-2 && ! grep -q "^m6-2: set" "$EVENTS"'
+check "the servers keep prod" eval 'holds m4-1 prod m4-1 && holds m4-2 prod m4-2'
+sim_mini m6-2 next P0 prod
+touch "$SIM/m/m6-2/unreachable"
+check "one that does not answer is skipped, no failure kept" eval \
+    'sim_fleet health > /dev/null && holds m6-2 prod m6-2 && [ ! -e "$dots_state/failing/outsider.m6-2" ]'
+# fleet remove: its prod tunnels first, kept at the floor, then its line, then trex.
+sim_four P0
+rm -f "$SIM/trex"
+check "fleet remove, four serving: it leaves prod first, keeping its own tunnel, the floor kept" eval \
+    'sim_fleet remove m6-2 && holds m6-2 m6-2 && sim_floors'
+check "its fleet.conf line goes, then trex runs" eval 'members "m4-1 m6-1 m4-2" && [ "$(cat "$SIM/trex")" = run ]'
+check "and the hourly join keeps it out" eval 'sim_fleet join && holds m6-2 m6-2'
+sim_servers P0 m4-1:a m4-2:b
+rm -f "$SIM/trex"
+check "fleet remove of one of two serving: 75, nothing changed" eval \
+    'status_is 75 sim_fleet remove m4-2 && holds m4-2 prod m4-2 && members "m4-1 m4-2" && [ ! -e "$SIM/trex" ]'
+# fleet add: what fleet needs for it, its line, trex; then it joins like any server.
+sim_mini m6-1 next P0
+check "fleet add (named twice): its line once, then trex" eval \
+    'script -q /dev/null env PATH="$FAKES:$PATH" HOME="$SIM/home" "$SIM/pc/fleet" add m6-1 m6-1 < /dev/null > "$SIM/out" 2>&1 &&
+        members "m4-1 m4-2 m6-1" && [ "$(cat "$SIM/trex")" = run ] && holds m6-1 m6-1'
+check "then it joins prod like any server" eval 'sim_fleet join && holds m6-1 prod m6-1'
+
 finish

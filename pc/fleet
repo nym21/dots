@@ -13,6 +13,15 @@ set -euo pipefail
 #   fleet init [SERVER...]     what fleet needs from you, once: the tailnet's and
 #                              Cloudflare's logins, each server's own tunnel, its
 #                              password, and the Rex app's forwards
+#   fleet add SERVER...        bring SERVER... into the fleet: what fleet needs
+#                              for it (fleet init SERVER...), then its
+#                              fleet.conf line, then its Rex forward (trex); it
+#                              then joins prod like any server
+#   fleet remove SERVER...     take SERVER... out of the fleet: its fleet tunnels
+#                              first (fleet leave, so 75 when prod would fall
+#                              below its floor), then its fleet.conf line, then
+#                              its Rex forward; it keeps its own tunnel, and its
+#                              hold follows fleet.conf (brain's server-lock)
 #   fleet status [SERVER...]   one line per server, its role, and what differs from fleet.conf
 #   fleet role [SERVER]        each server's role now and its site, or SERVER's role:
 #                              prod, or next (out of prod: held, installing, or on
@@ -45,7 +54,9 @@ set -euo pipefail
 #                              a day ago by default, at each change, the fewest,
 #                              and when below its floor, from their tunnels.log
 #   fleet purge [SERVER...]    purge Cloudflare's cache of the servers' hostnames
-#   fleet health               fleet join, then log and report what fails, hourly
+#   fleet health               fleet join, every tunnel fleet.conf names taken
+#                              off any Mac on the tailnet it lacks, then log
+#                              and report what fails, hourly
 #   fleet borrow [--all] [--keep SERVER] [CPU]
 #                              the server (of CPU, m4 or m6) to lend for heavy work
 #                              now, changing nothing: out of prod first, then from
@@ -156,13 +167,22 @@ cf() {
 }
 
 usage() {
-    echo "Usage: fleet init | status | update | restart | reboot | shutdown [--force] [SERVER...] | leave SERVER... | join | serve SERVER... | floor | purge [SERVER...] | role [SERVER] | borrow [--all] [--keep SERVER] [CPU] | tunnels [--force] | rotate TUNNEL... | log [SINCE] | health" >&2
+    echo "Usage: fleet init | add SERVER... | remove SERVER... | status | update | restart | reboot | shutdown [--force] [SERVER...] | leave SERVER... | join | serve SERVER... | floor | purge [SERVER...] | role [SERVER] | borrow [--all] [--keep SERVER] [CPU] | tunnels [--force] | rotate TUNNEL... | log [SINCE] | health" >&2
     exit 1
 }
 
 # fleet.conf's servers, one a line, in its order; and ROLE's tunnels.
 servers() {
     awk '$1 == "servers" { for (i = 2; i <= NF; i++) print $i }' "$CONF"
+}
+# The tunnels fleet.conf names, a server's or a role's, once each.
+named() {
+    awk '$1 == "servers" { for (i = 2; i <= NF; i++) print $i } $1 == "role" { for (i = 3; i <= NF; i++) print $i }' "$CONF" | sort -u
+}
+# fleet.conf's servers line made SERVER..., the rest of the file kept.
+set_servers() {
+    awk -v line="servers  $*" '$1 == "servers" { $0 = line } { print }' "$CONF" > "$CONF.new"
+    mv "$CONF.new" "$CONF"
 }
 # The servers given, or all.
 given() {
@@ -217,10 +237,19 @@ wanted() {
 # fleet hands out tokens by name, so every server must be on the tailnet under
 # its fleet.conf name and call itself that. A Mac on the tailnet missing from
 # fleet.conf may be a new or renamed server.
+peers() {
+    tailscale status --json | jq -r '.Peer[]? | select(.OS == "macOS") | .DNSName | split(".")[0]'
+}
+# The Macs on the tailnet that fleet.conf lacks: new or renamed servers, or
+# servers taken out of the fleet.
+outsiders() {
+    local all
+    all="$(peers)" || return 1
+    grep -vxF -f <(servers) <<< "$all" || true
+}
 check_names() {
     local peers peer server self bad=0
-    peers="$(tailscale status --json |
-        jq -r '.Peer[]? | select(.OS == "macOS") | .DNSName | split(".")[0]')"
+    peers="$(peers)"
     while read -r server _; do
         if ! grep -qx "$server" <<< "$peers"; then
             echo "$server is not on the tailnet under that name; was it renamed?" >&2
@@ -234,8 +263,8 @@ check_names() {
             bad=1
         fi
     done < <(given "$@")
-    for peer in $peers; do
-        servers | grep -qx "$peer" || echo "$peer is on the tailnet but not in fleet.conf." >&2
+    for peer in $(outsiders || true); do
+        echo "$peer is on the tailnet but not in fleet.conf." >&2
     done
     return "$bad"
 }
@@ -586,12 +615,18 @@ give() {
         exit 1
     fi
     echo "$server: tunnels ${*:-none}"
-    for tunnel; do
-        awk -v name="$tunnel" '$1 == name { print $1, $2 }' "$TUNNELS"
-    done | ssh_to "$server" "$TUNNELS_SH set $*" || {
+    set_tunnels "$server" "$@" || {
         echo "$server did not take the tunnels ${*:-none}; stopping here." >&2
         exit 1
     }
+}
+# SERVER's tunnels made exactly TUNNEL..., their tokens from pc/.tunnels.
+set_tunnels() {
+    local server="$1" tunnel
+    shift
+    for tunnel; do
+        awk -v name="$tunnel" '$1 == name { print $1, $2 }' "$TUNNELS"
+    done | ssh_to "$server" "$TUNNELS_SH set $*"
 }
 
 # Give each SERVER... the tokens it has with TUNNEL added (ACTION +) or
@@ -1770,7 +1805,7 @@ cf_logged_in() {
 # keeps them at hand, so a new workstation needs no more than cf's login.
 fetch_tokens() {
     local list='' name id token
-    for name in $(awk '$1 == "servers" { for (i = 2; i <= NF; i++) print $i } $1 == "role" { for (i = 3; i <= NF; i++) print $i }' "$CONF" | sort -u); do
+    for name in $(named); do
         [ -z "$(tunnel_id "$name")" ] || continue
         # Only when a token is missing, so a run with all of them at hand does
         # without Cloudflare's API.
@@ -1883,8 +1918,65 @@ init() {
     echo "Each server has its own tunnel."
     echo "== Passwords"
     init_passwords "$@"
+}
+
+# Bring SERVER..., each set up as a server (server/README.md) and on the
+# tailnet under its name, into the fleet: what fleet needs for them (init),
+# then their fleet.conf line, then their Rex forwards. Each then joins prod
+# like any server, once it runs prod's commit (a release installs it there). A
+# rerun does only what is missing.
+add() {
+    local server
+    check_names "$@" || exit 1
+    for server; do
+        on "$server" "$SHIP status" >/dev/null ||
+            { echo "$server does not answer ship status as $server_user; set it up first (server/README.md)." >&2; exit 1; }
+    done
+    init "$@"
+    echo "== fleet.conf"
+    for server; do
+        # shellcheck disable=SC2046
+        servers | grep -qx "$server" || set_servers $(servers) "$server"
+    done
+    grep '^servers ' "$CONF"
     echo "== Rex"
     "$PC_DIR/trex"
+}
+
+# Take SERVER... out of the fleet: their fleet tunnels first, all or none
+# (fleet leave: 75, nothing changed, when prod would fall below its floor),
+# then, under the same lock, so no join puts them back between, their
+# fleet.conf line, then their Rex forwards. Each keeps its own tunnel, which
+# reaches it alone; its hold follows fleet.conf (brain's server-lock).
+remove() {
+    leave_prod "$@"
+    # shellcheck disable=SC2046
+    set_servers $(minus "$(servers | xargs)" "$*")
+    grep '^servers ' "$CONF"
+    "$PC_DIR/trex"
+}
+
+# Take every tunnel fleet.conf names, a role's or a server's, off each Mac on
+# the tailnet it lacks that holds one, which keeps any other, its own: a
+# server out of the fleet serves no prod (owner 12-17). One that does not
+# answer as a server is no server; one that keeps them fails.
+drop_outsiders() {
+    local named peers peer held kept
+    named="$(named | xargs)"
+    peers="$(outsiders)" || { echo "$(stamp) tailscale status failed, so no Mac out of fleet.conf was checked"; return 0; }
+    for peer in $peers; do
+        held="$(on "$peer" "$TUNNELS_SH state" 2>/dev/null | sed -n 's/^tokens //p')" || continue
+        kept="$(minus "$held" "$named" | xargs)"
+        # shellcheck disable=SC2086
+        if [ "$kept" = "$(xargs <<< "$held")" ]; then
+            fine "outsider.$peer"
+        elif set_tunnels "$peer" $kept >/dev/null 2>&1; then
+            echo "$(stamp) $peer is not in fleet.conf: dropped $(minus "$held" "$kept" | xargs), kept ${kept:-none}"
+            fine "outsider.$peer"
+        else
+            failing "outsider.$peer" "$peer is not in fleet.conf yet holds $(minus "$held" "$kept" | xargs), which fleet health could not drop"
+        fi
+    done
 }
 
 # fleet health, hourly from its LaunchAgent: what each server does and how
@@ -2044,6 +2136,7 @@ watch() {
     # (A run of its own: its lock, traps and exits are its own. Exit 3: another
     # fleet run holds the lock, and converges itself.)
     "$0" join || echo "$(stamp) join: exited $?"
+    drop_outsiders
     health || return 0
     mkdir -p "$STATE_DIR"
     date +%s > "$STATE_DIR/fleet-health"
@@ -2118,13 +2211,25 @@ case "$command:${1:-}" in
         ;;
 esac
 case "$command" in
-    log | rotate | borrow) ;;
+    log | rotate | borrow | add) ;;
     *) for server; do
         servers | grep -qx "$server" || { echo "$server is not in $CONF." >&2; exit 1; }
     done ;;
 esac
 case "$command" in
-    init) init "$@" ;;
+    init)
+        init "$@"
+        echo "== Rex"
+        "$PC_DIR/trex"
+        ;;
+    add)
+        [ "$#" -gt 0 ] || usage
+        add "$@"
+        ;;
+    remove)
+        [ "$#" -gt 0 ] || usage
+        remove "$@"
+        ;;
     status) status "$@" ;;
     restart) restart "$@" ;;
     tunnels)
