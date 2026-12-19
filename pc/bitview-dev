@@ -124,9 +124,9 @@
 #   now, after a landing)
 # tip moved while a run waited   the lock is taken        the tip it wakes to is the one checked (a
 #   for the lock                                          check SHA keeps its SHA)
-# a second waiter whose tip is   the lock is taken        "joined <sha7>", nothing built; then as for
-#   being checked or has a                                that commit: its check watched, or its
-#   verdict                                               verdict returned
+# a second waiter whose tip is   the lock is taken        "joined <sha7>", nothing built, its check
+#   being checked                                         watched (a tip with a verdict: that verdict,
+#                                                         silently, as an hourly run finds it)
 # two watchers of one commit     verdict                  one line: the second finds it written
 # cargo queue busy               any                      waits in line (bitview-bin queues)
 # SHA built before               any                      bitview-bin's cached binary, no build
@@ -332,7 +332,7 @@ restart() {
 start() (
     s=$(short "$1")
     verdict_of "$1"
-    [ -z "$v" ] || { say "joined $s"; exit 0; }
+    [ -z "$v" ] || exit 0
     ! older "$1" || exit 3
     exe=$(running)
     swap=
