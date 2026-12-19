@@ -252,7 +252,8 @@ build() {
     [ "$kind" != release ] || profile=release
     started=$(date +%s)
     # (Children get no lock descriptor: one left running would hold the lock.)
-    if ! built=$("$bin" "$sha" --profile "$profile" 2>"$dir/.build.log" 9>&-); then
+    # (ONE_CARGO_FIRST: a release waits on this verdict, so the build takes the release path's cargo slot, 12-19.)
+    if ! built=$(ONE_CARGO_FIRST=1 "$bin" "$sha" --profile "$profile" 2>"$dir/.build.log" 9>&-); then
         cat "$dir/.build.log" >&2
         # The code's fault only with rustc's own diagnostic beside cargo's
         # "could not compile", which also follows an OOM kill, a full disk or a
