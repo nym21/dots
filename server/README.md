@@ -158,7 +158,7 @@ boots and serves without the workstation.
 
 Every mini runs the same setup, and the mode is the only difference: Bitview
 comes from crates.io (**release**), from a branch of the official
-`bitcoinresearchkit/mono` repository (**prod**, **next**, or any other branch), or from
+`bitvieworg/bitview` repository (**prod**, **next**, or any other branch), or from
 the workstation's `~/Developer/mono`, which `fleet` copies to the mini
 (**local**).
 

@@ -13,8 +13,8 @@ check "release installs the crate's own binary alone, so cargo skips one it has"
     [ "$(install_crate bitviewd release 0.12.2)" = "install --locked bitviewd --bin bitviewd --version 0.12.2" ]
 check "release without a pin takes the newest" [ "$(install_crate bitviewd release)" = "install --locked bitviewd --bin bitviewd" ]
 check "a branch's pinned commit, its own binary alone" \
-    [ "$(install_crate bitviewd next "$rev")" = "install --locked --git https://github.com/bitcoinresearchkit/mono --rev $rev bitviewd --bin bitviewd" ]
+    [ "$(install_crate bitviewd next "$rev")" = "install --locked --git https://github.com/bitvieworg/bitview --rev $rev bitviewd --bin bitviewd" ]
 check "a branch without a pin, its newest commit" \
-    [ "$(install_crate bitviewd next)" = "install --locked --git https://github.com/bitcoinresearchkit/mono --branch next bitviewd --bin bitviewd" ]
+    [ "$(install_crate bitviewd next)" = "install --locked --git https://github.com/bitvieworg/bitview --branch next bitviewd --bin bitviewd" ]
 check "local mode builds the copy" contains "$(install_crate bitviewd local)" "$HOME/Developer/mono/crates/bitviewd"
 finish

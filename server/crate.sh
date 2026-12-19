@@ -23,7 +23,7 @@ RUNNING_DIR="$HOME/.config/dots/running"
 CRASH_LOG="$HOME/Library/Logs/dots/crashes.log"
 
 # Where Bitview's builds from git come from, as cargo's records name it.
-REPOSITORY=https://github.com/bitcoinresearchkit/mono
+REPOSITORY=https://github.com/bitvieworg/bitview
 
 # The mode the build installed was built in, MODE_FILE's first word: empty
 # when none is, as while a build changes the mode.
