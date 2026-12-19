@@ -313,7 +313,10 @@ exec /usr/bin/perl -e '
         exec { $ARGV[0] } @ARGV or die "one-cargo: $ARGV[0]: $!\n";
     }
     my $queued = time;
-    open2(my $held, my $hold_in, $lock, "hold", "cargo", "$sub (pid $$)", "-s", 2, "-w", 0, "--more-if", "$self --one-cargo-room");   # dies itself on failure
+    # ONE_CARGO_FIRST: land-tips asks for a landing to wait at the head of the line (bin/lock --first says why); it is
+    # dropped here, so nothing this hold starts, the detached check of a landing included, inherits it.
+    my @first = delete $ENV{ONE_CARGO_FIRST} ? ("--first") : ();
+    open2(my $held, my $hold_in, $lock, "hold", "cargo", "$sub (pid $$)", "-s", 2, "-w", 0, "--more-if", "$self --one-cargo-room", @first);   # dies itself on failure
     my ($slot) = (<$held> // "") =~ /\Aheld ([12])\n\z/ or die "one-cargo: lock hold ended without holding\n";
     my ($rustc_cpu, $pressure) = $slot == 2 ? split(" ", `$self --one-cargo-room`) : ("-", "-");
     print STDERR "cargo slot $slot\n" if time - $queued > 1;
