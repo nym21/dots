@@ -300,6 +300,10 @@ exec /usr/bin/perl -e '
         exit 0;
     }
     my $target = own_target();
+    # No incremental cache in a build-cache or scratch target (a checkout keeps it in its own target): it was 37 GB of
+    # a 47 GB slot target, and the free-space prune dropped it on nearly every grant (425 drops, ~310 grants, 12-19), so
+    # it sped up nothing, while its writes drove disk-tidy to wipe the profiles of every idle target each hour.
+    $ENV{CARGO_INCREMENTAL} //= 0 if defined $target && $target =~ m{\A\Q$home\E/Library/Caches/};
     if (length($ENV{ONE_CARGO_HELD} // "")) {
         $ENV{ONE_CARGO_NESTED} = 1;
         prune($target, FLOOR_GIB, HARD_GIB) if defined $target;
