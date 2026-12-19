@@ -120,6 +120,13 @@
 #   later (a debug check of                               before it, and one still being watched
 #   the same Rust, by hand)                               ends in it
 # another check installs         any                      waits for its lock
+# a run with no SHA (hourly,     the lock is taken        next's tip is read now, not when it queued
+#   now, after a landing)
+# tip moved while a run waited   the lock is taken        the tip it wakes to is the one checked (a
+#   for the lock                                          check SHA keeps its SHA)
+# a second waiter whose tip is   the lock is taken        "joined <sha7>", nothing built; then as for
+#   being checked or has a                                that commit: its check watched, or its
+#   verdict                                               verdict returned
 # two watchers of one commit     verdict                  one line: the second finds it written
 # cargo queue busy               any                      waits in line (bitview-bin queues)
 # SHA built before               any                      bitview-bin's cached binary, no build
@@ -317,28 +324,23 @@ restart() {
     launchctl kickstart "$job" 9>&- || fail "cannot start $job"
 }
 
-# Builds, installs and starts commit $1 under one lock, unless it has a
-# verdict, is held, or runs already; the lock ends with the subshell. A release
-# build when the commit recomputes stored data (rebuilds), or when
+# Builds, installs and starts commit $1 unless it has a verdict, is held, or
+# runs already; called with the lock (fd 9) held, which check lets go of after.
+# A release build when the commit recomputes stored data (rebuilds), or when
 # --release asked for it (want): that one swaps a debug run of the commit, and
 # nothing else swaps a release run.
 start() (
-    verdict_of "$1"
-    [ -z "$v" ] || exit 0
-    mkdir -p "$dir"
-    exec 9>"$dir/.lock"
-    lockf 9 || fail "cannot lock $dir"
-    verdict_of "$1"
-    [ -z "$v" ] || exit 0
-    ! older "$1" || exit 3
     s=$(short "$1")
+    verdict_of "$1"
+    [ -z "$v" ] || { say "joined $s"; exit 0; }
+    ! older "$1" || exit 3
     exe=$(running)
     swap=
     [ "$want" != release ] || [ "$exe" = "bitviewd-$s-release" ] || swap=1
     if [ -z "$swap" ]; then
         checking=
         [ ! -f "$state" ] || read -r checking _ <"$state"
-        [ "$checking" != "$1" ] || exit 0
+        [ "$checking" != "$1" ] || { say "joined $s"; exit 0; }
         if [ "$(installed)" = "$s" ] && { [ "$exe" = "bitviewd-$s-debug" ] || [ "$exe" = "bitviewd-$s-release" ]; }; then
             say "$s runs already: checked from now"
             [ "$exe" != "bitviewd-$s-release" ] || [ "$(began_of "$1")" ] || began_at "$1" "$(logged_height)"
@@ -451,16 +453,24 @@ watch() {
     done
 }
 
-# Starts the check of commit $1 (next's tip when empty, resolved again after a
-# wait, so the newest is checked), see start, then waits for its verdict. A
+# Starts the check of commit $1 (next's tip when empty, read once the lock is
+# held and again after a wait, so the newest is checked, never the tip of when
+# the run began: runs queued behind a long build would each build their own
+# stale one), see start, then waits for its verdict. A
 # start that asks to wait (5) has the check in progress watched first, once for
 # each commit: one that ends with no verdict is not waited for again. Exit as
 # the header's: 0 for a pass or a release-pass, 1 for a fail.
 check() {
     while :; do
-        target=${1:-$(next)}
         rc=0
+        # (A commit that has its verdict needs no lock, so no wait for one.)
+        if [ -n "$1" ]; then verdict_of "$1"; [ -z "$v" ] || { target=$1; break; }; fi
+        mkdir -p "$dir"
+        exec 9>"$dir/.lock"
+        lockf 9 || fail "cannot lock $dir"
+        target=${1:-$(next)}
         start "$target" || rc=$?
+        exec 9>&-
         [ "$rc" = 5 ] || break
         read -r waited _ <"$state" || continue
         watch "$waited" || :
