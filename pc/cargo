@@ -1,6 +1,13 @@
 #!/bin/sh
-# Queue Cargo builds at low priority. One build already takes every core.
-# Two flat-out builds drove load to 106-188. At 190 the network stalls.
+# Queue Cargo builds. One build already takes every core. Two flat-out builds
+# drove load to 106-188 (at 190 the network stalls) and, measured 2026-12-19
+# (13 rustc, 15.8 GB, load 38-52 on 12 cores), give no more throughput while
+# each runs ~15x slower: the dev check's debug build took 6,865 s, not ~400.
+# So the lock's slot 2 is for the release path only: a build that asks with
+# ONE_CARGO_FIRST (a landing, the dev check, a release build) may take either
+# slot, at normal priority; every other build (a fix, a gate or seat check)
+# takes slot 1, one at a time, at nice 10, so the release path gets the cores
+# first when both run (the rule itself is in bin/lock: --first-from).
 # Linked ahead of rustup's proxy as /opt/homebrew/bin/cargo, first in every
 # shell's PATH.
 #
@@ -81,23 +88,6 @@ if [ "${1:-}" = --one-cargo-gate ]; then
         exit 75 ;;
     *) echo "one-cargo: unreadable memory pressure level: $level"; exit 1 ;;
     esac
-fi
-
-# A second build starts alongside a running one only when rustc uses under
-# three cores: a release build can spend ~7 min linking on one core
-# (2026-11-18), and load1 read 91 with only one rustc because of fseventsd, so
-# load says little. Prints the reading, with the pressure level, for the log.
-if [ "${1:-}" = --one-cargo-room ]; then
-    exec /usr/bin/perl -e '
-        local $ENV{LC_ALL} = "C";
-        my $cpu = 0;
-        for (`ps -Axo %cpu=,comm=`) { $cpu += $1 if m{\A\s*([\d.]+)\s+(?:.*/)?rustc\s*\z} }
-        $? == 0 or $cpu = "-";
-        my $level = `sysctl -n kern.memorystatus_vm_pressure_level`;
-        my $pressure = $? == 0 && $level =~ /\A(\d+)\s*\z/ ? $1 : "-";
-        printf "%s %s\n", $cpu eq "-" ? $cpu : sprintf("%.1f", $cpu), $pressure;
-        exit($cpu ne "-" && $cpu < 300 ? 0 : 1);
-    '
 fi
 
 if [ "${1:-}" = --one-cargo-runner ]; then
@@ -313,12 +303,13 @@ exec /usr/bin/perl -e '
         exec { $ARGV[0] } @ARGV or die "one-cargo: $ARGV[0]: $!\n";
     }
     my $queued = time;
-    # ONE_CARGO_FIRST: land-tips asks for a landing to wait at the head of the line (bin/lock --first says why); it is
-    # dropped here, so nothing this hold starts, the detached check of a landing included, inherits it.
-    my @first = delete $ENV{ONE_CARGO_FIRST} ? ("--first") : ();
-    open2(my $held, my $hold_in, $lock, "hold", "cargo", "$sub (pid $$)", "-s", 2, "-w", 0, "--more-if", "$self --one-cargo-room", @first);   # dies itself on failure
+    # ONE_CARGO_FIRST: a landing (land-tips), the dev check and a release build ask for the release path: the head of
+    # the line, either slot, normal priority (see the header). It is dropped here, so nothing this hold starts, the
+    # detached check of a landing included, inherits it.
+    my $first = delete $ENV{ONE_CARGO_FIRST} ? 1 : 0;
+    open2(my $held, my $hold_in, $lock, "hold", "cargo", "$sub (pid $$)", "-s", 2, "-w", 0, "--first-from", 2, $first ? ("--first") : ());   # dies itself on failure
     my ($slot) = (<$held> // "") =~ /\Aheld ([12])\n\z/ or die "one-cargo: lock hold ended without holding\n";
-    my ($rustc_cpu, $pressure) = $slot == 2 ? split(" ", `$self --one-cargo-room`) : ("-", "-");
+    my @run = ($first ? () : ("nice", "-n", "10"), @ARGV);
     print STDERR "cargo slot $slot\n" if time - $queued > 1;
     prune($target, FLOOR_GIB, HARD_GIB) if defined $target;
     $ENV{ONE_CARGO_SLOT} = $slot;
@@ -354,8 +345,8 @@ exec /usr/bin/perl -e '
         close STDOUT;
         close STDERR;
         sysread($read, my $done, 1);
-        my $line = sprintf("start=%.3f end=%.3f slot=%d wait=%.3f rustc_cpu=%s pressure=%s args=\"%s\"\n",
-            $start, time, $ENV{ONE_CARGO_SLOT}, $start - $queued, $rustc_cpu, $pressure, join(" ", @head));
+        my $line = sprintf("start=%.3f end=%.3f slot=%d first=%d wait=%.3f args=\"%s\"\n",
+            $start, time, $ENV{ONE_CARGO_SLOT}, $first, $start - $queued, join(" ", @head));
         syswrite($log, $line);
         _exit(0);
     }
@@ -368,10 +359,10 @@ exec /usr/bin/perl -e '
             $SIG{$_} = "DEFAULT" for qw(HUP INT TERM);
             close $notify if $notify;
             delete $ENV{ONE_CARGO_LOG_FD};
-            exec { "nice" } "nice", "-n", "10", @ARGV or die "one-cargo: nice: $!\n";
+            exec { $run[0] } @run or die "one-cargo: $run[0]: $!\n";
         }
         while (waitpid($pid, 0) != $pid) { $!{EINTR} or die "one-cargo: waiting for $ARGV[0]: $!\n" }
         exit($? & 127 ? 128 + ($? & 127) : $? >> 8);
     }
-    exec { "nice" } "nice", "-n", "10", @ARGV or die "one-cargo: nice: $!\n";
+    exec { $run[0] } @run or die "one-cargo: $run[0]: $!\n";
 ' "$sub" "$self" "$lock" "$real" "$@"
