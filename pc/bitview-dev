@@ -469,6 +469,8 @@ check() {
         mkdir -p "$dir"
         exec 9>"$dir/.lock"
         lockf 9 || fail "cannot lock $dir"
+        # Read under the lock: a run that queued before an acceptance run pinned :3110 must not swap it after (12-19).
+        [ -n "$1" ] || pinned
         target=${1:-$(next)}
         start "$target" || rc=$?
         exec 9>&-
@@ -497,8 +499,8 @@ pinned() { [ -e "$dir/.pinned" ] && { say "pinned, next's tip waits: $(cat "$dir
 
 want='' waited=''
 case "$#:${1:-}:${3:-}" in
-    0::) watch ""; pinned; check "" ;;
-    1:now:) pinned; check "" ;;
+    0::) watch ""; check "" ;;
+    1:now:) check "" ;;
     2:check:) sha=$(full "$2") || fail "commit $2 is not in mono"; check "$sha" ;;
     3:check:--release) sha=$(full "$2") || fail "commit $2 is not in mono"; want=release; check "$sha" ;;
     2:verdict:) sha=$(full "$2") || fail "commit $2 is not in mono"; verdict_of "$sha"; [ -z "$v" ] || echo "$v" ;;
