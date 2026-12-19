@@ -148,6 +148,9 @@ case "$sub" in
 "" | metadata | tree | fmt | version | help | locate-project | pkgid | search | owner | login | logout | yank | read-manifest | verify-project | clean)
     exec "$real" "$@" ;;
 esac
+# (`package --no-verify` packs files and compiles nothing: the crate-size gate of a pages-only landing must not wait
+# in the build line, 12-19.)
+case "$sub $*" in package*--no-verify*) exec "$real" "$@" ;; esac
 : "${CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER:=$self --one-cargo-runner}"
 export CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER
 # The lock reads its gate from a file beside its line: written here, so the
