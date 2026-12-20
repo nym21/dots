@@ -474,6 +474,13 @@ held_by_other() {
     by="$(holder "$1")"
     [ -n "$by" ] && [ "$by" != fleet-auto ]
 }
+# Of SERVER..., those another's lock holds (not fleet's, not a release's): left as they are.
+left_alone() {
+    local server
+    for server; do
+        case "$(holder "$server")" in '' | fleet-auto | release-mjs-*) ;; *) echo "$server" ;; esac
+    done
+}
 # Who holds that lock, fleet-auto included; nothing when free or there is none.
 holder() {
     [ ! -x "$LOCKS/$1-lock" ] || "$LOCKS/$1-lock" status | awk 'NR == 1 && $1 == "held:" { print $2 }'
@@ -780,7 +787,7 @@ settled() {
 # (gain_only) only gains, and gains none of prod's while it is held ready at
 # another commit.
 converge_tunnel() {
-    local tunnel="$1" wanted holders server gaining='' losing need kept prod='' ready
+    local tunnel="$1" wanted holders server gaining='' losing need kept prod='' ready left
     wanted="$(wanted "$tunnel" | xargs)"
     holders="$(holding "$tunnel" | xargs)"
     losing="$(minus "$holders" "$wanted" | xargs)"
@@ -811,9 +818,12 @@ converge_tunnel() {
         give_all - "$tunnel" $losing
         probe
     fi
-    # (A server that doesn't answer is off or away: worked around, never waited on, and named by settled. Only
-    # prod's floor must hold now, whoever is missing.)
-    [ "$(in_state "$tunnel" ready | sort | xargs)" = "$(for server in $wanted; do ! answered "$server" || echo "$server"; done | sort | xargs)" ] ||
+    # (A server that doesn't answer is off or away, and one held by another's lock is at that work, as a bench or a
+    # build with Bitview down: both worked around, never waited on, the first named by settled. Only prod's floor
+    # must hold now, whoever is missing.)
+    # shellcheck disable=SC2086
+    left="$(left_alone $wanted | xargs)"
+    [ "$(minus "$(in_state "$tunnel" ready)" "$left" | sort | xargs)" = "$(for server in $(minus "$wanted" "$left"); do ! answered "$server" || echo "$server"; done | sort | xargs)" ] ||
         unsettled=1
     [ -n "$prod" ] || return 0
     [ "$(in_state "$tunnel" ready | wc -l)" -ge "$need" ] || unsettled=1
