@@ -146,6 +146,11 @@ cat > "$plist" <<PLIST
 
     <key>RunAtLoad</key>
     <true/>
+
+    <!-- What it starts at boot runs without resource limits, as under Rex's
+         daemon (server/rex.sh says why). -->
+    <key>ProcessType</key>
+    <string>Interactive</string>
 </dict>
 </plist>
 PLIST

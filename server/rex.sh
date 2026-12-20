@@ -157,6 +157,13 @@ write_plist() {
 
     <key>KeepAlive</key>
     <true/>
+
+    <!-- Every workload runs in this server's terminals, Bitview and Bitcoin
+         Core among them, and launchd gives a job resource limits without this
+         (spawn type daemon): the same bench ran 11% slower as a job without it
+         on the M3 Pro (12-20). -->
+    <key>ProcessType</key>
+    <string>Interactive</string>
 </dict>
 </plist>
 PLIST
