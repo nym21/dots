@@ -317,6 +317,11 @@ if [ "$ACTION" != none ] && launchctl print "$SERVICE" >/dev/null 2>&1; then
         as_root launchctl kickstart -k "$SERVICE"
     else
         as_root launchctl bootout "$SERVICE"
+        # bootout returns before the service is gone, and a bootstrap then fails (5: Input/output error).
+        for _ in {1..120}; do
+            launchctl print "$SERVICE" >/dev/null 2>&1 || break
+            sleep 0.25
+        done
     fi
 fi
 
