@@ -30,6 +30,14 @@ usage() {
 }
 
 source "$SERVER_DIR/crate.sh"
+# with_lent (shared/lent.sh) passes a lent password on standard input, after a last --stdinpass.
+stdinpass=''
+if [ "$#" -gt 0 ] && [ "${!#}" = --stdinpass ]; then
+    stdinpass=--stdinpass
+    set -- "${@:1:$#-1}"
+fi
+# shellcheck source=shared/lent.sh
+source "$SERVER_DIR/../shared/lent.sh" ${stdinpass:+"$stdinpass"}
 
 step=all
 case "${1:-}" in
@@ -157,8 +165,8 @@ PLIST
 plutil -lint "$plist" >/dev/null
 if ! cmp -s "$plist" "$BOOT_PLIST"; then
     echo "Installing com.local.workloads, which starts the workloads at boot..."
-    sudo install -o root -g wheel -m 644 "$plist" "$BOOT_PLIST"
-    sudo launchctl enable system/com.local.workloads
+    as_root install -o root -g wheel -m 644 "$plist" "$BOOT_PLIST"
+    as_root launchctl enable system/com.local.workloads
 fi
 
 if [ -n "$restart" ]; then
