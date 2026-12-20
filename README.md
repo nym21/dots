@@ -186,12 +186,12 @@ serve only their own tunnels. A server leaves prod only for timed work
 taker's servers at once) or a release's install, and comes back with
 `fleet join`, which the lock's release starts at once and `fleet health` also
 runs hourly: it only puts servers back, never takes one out or flips.
-No server builds Bitview, as a build beside a serving Bitview
+No server builds Bitview while it serves, as a build beside a serving Bitview
 stalls it for a minute (memory, not CPU, so `nice` does not help): a release
-builds it on the workstation, once for each CPU, its code byte for byte a
-mini's own build, and installs it on servers out of prod, two at a time, an M4
-and an M6 (brain's `fleet-build/release.mjs`), moving them with `fleet serve`,
-which gives prod to exactly the servers it names. Roles are never kept, only read, each
+(brain's `fleet-build/release.mjs`) takes servers out of prod with `fleet
+serve`, which gives prod to exactly the servers it names, and the first of
+each model builds Bitview there, for its own CPU (`ship install --build`);
+an identical mini then takes that binary (`ship install --binary`). Roles are never kept, only read, each
 run. Pushing `prod` to the commit those two run has the next `fleet tunnels`
 or `fleet update` flip: they take prod's tunnels and the servers on the old
 commit leave them together (seconds); pushed back to what the others still

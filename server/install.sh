@@ -6,16 +6,17 @@ set -euo pipefail
 # a workload whose build installed differs from the one it runs, and start
 # whatever is not running. A run with nothing new leaves a running mini alone.
 # Given VERSION, it pins it; without, it takes the newest, or the mode's pin.
-# By hand only (a new mini's setup): a release installs the binary it built
-# for the mini's CPU instead, with --binary, as no mini builds beside a serving
-# Bitview. The first run asks for sudo, to have them start at boot.
+# By hand only (a new mini's setup): a release, which takes the mini out of
+# prod first, as no mini builds beside a serving Bitview, uses --build or
+# --binary instead. The first run asks for sudo, to have them start at boot.
 # The tunnels restart too when they run an older cloudflared than the one
 # installed, or tunnels.sh as it was before it changed, and the whole node when Bitcoin Core runs an older binary than the
 # one Homebrew installed, so its upgrades take effect in fleet's order rather
 # than at the next reboot.
 #
-# With --binary FILE REV, it only installs FILE, built from commit REV
-# (crate.sh's install_binary).
+# With --build REV PROFILE TOOLCHAIN, it only builds bitviewd here from commit
+# REV and installs it (crate.sh's build_binary); with --binary FILE REV, it only
+# installs FILE, built from commit REV on an identical mini (install_binary).
 # With --restart, it only restarts and starts, as ship apply does after an
 # update or a release's install of a new binary; with --pending, it only
 # prints what --restart would restart, which fleet reads to know whether the
@@ -25,7 +26,7 @@ SERVER_DIR="$(cd "$(dirname "$0")" && pwd)"
 
 usage() {
     echo "Usage: $0 [release | prod | next | BRANCH | local [VERSION]]" >&2
-    echo "       $0 --binary FILE REV | --restart | --pending" >&2
+    echo "       $0 --build REV PROFILE TOOLCHAIN | --binary FILE REV | --restart | --pending" >&2
     exit 1
 }
 
@@ -41,6 +42,11 @@ source "$SERVER_DIR/../shared/lent.sh" ${stdinpass:+"$stdinpass"}
 
 step=all
 case "${1:-}" in
+    --build)
+        [ "$#" -eq 4 ] || usage
+        build_binary "$2" "$3" "$4"
+        exit
+        ;;
     --binary)
         [ "$#" -eq 3 ] || usage
         install_binary "$2" "$3"

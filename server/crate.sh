@@ -134,3 +134,19 @@ install_binary() {
     done
     "$SERVER_DIR/workloads.sh" start
 }
+
+# build_binary REV PROFILE TOOLCHAIN builds bitviewd here from commit REV, in
+# cargo's PROFILE and with TOOLCHAIN (REV's rust-toolchain.toml names it, which
+# an install from git never reads), for this mini's own CPU like every build
+# here, then installs it as install_binary does. A release runs it only once it
+# has taken this mini out of prod, as a build beside a serving Bitview stalls
+# it. The build's folder goes before and after: a killed build leaves only it.
+build_binary() {
+    local rev="$1" profile="$2" toolchain="$3" dir="$HOME/Library/Caches/bitview-build/release"
+    rm -rf "${dir:?}"
+    rustup toolchain install "$toolchain" --profile minimal
+    RUSTUP_TOOLCHAIN="$toolchain" cargo install --locked --git "$REPOSITORY" --rev "$rev" bitviewd --bin bitviewd \
+        --profile "$profile" --root "$dir" --target-dir "$dir/target"
+    install_binary "$dir/bin/bitviewd" "$rev"
+    rm -rf "${dir:?}"
+}

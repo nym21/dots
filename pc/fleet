@@ -89,11 +89,11 @@ set -euo pipefail
 # prod's branch names, with no hold on it and no job of fleet's running there,
 # serves prod (one someone waits for only while prod's floor needs it); the
 # others (next) serve only their own tunnel, for timed work
-# and releases' installs. No server builds Bitview: a release builds it on the
-# workstation for each CPU and installs it on servers out of prod (brain's
-# fleet-build/release.mjs, which moves them with fleet serve, one version
-# serving), as a build beside a serving Bitview stalls it
-# (brain notes stalls-20261123). Prod's tunnels keep their floor (fleet.conf)
+# and releases' installs. No server builds Bitview while it serves: a release
+# takes servers out of prod, where each builds it for its own CPU or takes an
+# identical mini's build (brain's fleet-build/release.mjs, which moves them
+# with fleet serve, one version serving), as a build beside a serving Bitview
+# stalls it (brain notes stalls-20261123). Prod's tunnels keep their floor (fleet.conf)
 # of servers at prod's commit holding them ready at every step, but in a
 # release's round (fleet serve, its one command), where one may serve while
 # the others install (the owner's rule of 12-17, for releases alone): a server
