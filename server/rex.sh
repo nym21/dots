@@ -21,6 +21,12 @@ SERVICE="system/$LABEL"
 # only installs the newest build, restarting nothing, as ship fetch does.
 # --pending prints "rex" when the daemon would be installed or restarted,
 # changing nothing, so ship apply runs this only then.
+# with_lent (shared/lent.sh) passes a lent password on standard input, after a last --stdinpass.
+stdinpass=''
+if [ "$#" -gt 0 ] && [ "${!#}" = --stdinpass ]; then
+    stdinpass=--stdinpass
+    set -- "${@:1:$#-1}"
+fi
 YES=0
 STEP=all
 case "$#:${1:-}" in
@@ -38,6 +44,8 @@ if [ "$(id -u)" -eq 0 ]; then
     echo "Run this as the target login user, not with sudo." >&2
     exit 1
 fi
+# shellcheck source=shared/lent.sh
+source "$SERVER_DIR/../shared/lent.sh" ${stdinpass:+"$stdinpass"}
 
 # Inside a Rex terminal this names that terminal's server; talk to the
 # daemon's default socket instead.
@@ -306,16 +314,16 @@ if [ "$ACTION" != none ] && launchctl print "$SERVICE" >/dev/null 2>&1; then
         "$SERVER_DIR/workloads.sh" stop
     fi
     if [ "$ACTION" = restart ]; then
-        sudo launchctl kickstart -k "$SERVICE"
+        as_root launchctl kickstart -k "$SERVICE"
     else
-        sudo launchctl bootout "$SERVICE"
+        as_root launchctl bootout "$SERVICE"
     fi
 fi
 
 if [ "$ACTION" = install ]; then
-    sudo install -o root -g wheel -m 644 "$PLIST_TMP" "$PLIST_DEST"
-    sudo launchctl enable "$SERVICE"
-    sudo launchctl bootstrap system "$PLIST_DEST"
+    as_root install -o root -g wheel -m 644 "$PLIST_TMP" "$PLIST_DEST"
+    as_root launchctl enable "$SERVICE"
+    as_root launchctl bootstrap system "$PLIST_DEST"
 fi
 
 # --- Check the daemon answers ---

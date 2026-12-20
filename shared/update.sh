@@ -43,11 +43,15 @@ esac
 rex_pending() {
     [ -r "$SERVER_DIR/.rex-feed" ] && [ -n "$("$SERVER_DIR/rex.sh" --pending)" ]
 }
+# Both install a LaunchDaemon when its settings change, as root: with the
+# password fleet lent this job, read once here, or asking on the terminal.
 apply() {
+    # shellcheck source=shared/lent.sh
+    source "$DOTS_DIR/shared/lent.sh"
     if rex_pending; then
-        "$SERVER_DIR/rex.sh" --yes
+        with_lent "$SERVER_DIR/rex.sh" --yes
     fi
-    "$SERVER_DIR/install.sh" --restart
+    with_lent "$SERVER_DIR/install.sh" --restart
 }
 
 # Last, since a restart drops the connections over it, this update's own when

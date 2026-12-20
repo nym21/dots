@@ -1158,7 +1158,11 @@ update_servers() {
 # stop; what leaves it incomplete marks $work/incomplete.SERVER.
 apply_server() {
     local server="$1" restarts="$2" macos="$3"
-    detach "$server" "$SHIP apply"
+    # Lent for the daemons ship apply installs when their settings change.
+    if ! lend_password "$server" || ! detach "$server" "$SHIP apply"; then
+        echo "$server: could not start ship apply." >&2
+        exit 1
+    fi
     if ! follow_job "$server"; then
         echo "$server: ship apply failed; see above." >&2
         exit 1
