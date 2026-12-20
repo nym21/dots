@@ -73,8 +73,10 @@ cat > "$tmp" <<PLIST
     <integer>30</integer>
     <key>ExitTimeOut</key>
     <integer>900</integer>
+    <!-- Bitview reads its blocks from this node, and a throttled node holds
+         up a Bitview that runs at the highest priority (owner, 12-20). -->
     <key>ProcessType</key>
-    <string>Background</string>
+    <string>Interactive</string>
 </dict>
 </plist>
 PLIST

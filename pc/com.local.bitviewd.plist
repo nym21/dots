@@ -29,9 +29,10 @@
     <!-- A stop waits for the writes in flight. -->
     <key>ExitTimeOut</key>
     <integer>1800</integer>
-    <!-- Behind everything at the same priority. Not ProcessType Background,
-         which starves it under load, and a rebuild would take far longer. -->
-    <key>Nice</key>
-    <integer>10</integer>
+    <!-- Bitview runs at the highest priority possible on every machine (owner,
+         12-20): nice 0, and Interactive, as launchd gives a job resource limits
+         without it (the same bench ran 11% slower so on this Mac). -->
+    <key>ProcessType</key>
+    <string>Interactive</string>
 </dict>
 </plist>
