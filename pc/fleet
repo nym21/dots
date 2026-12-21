@@ -32,7 +32,9 @@ set -euo pipefail
 #                              waits, its place kept (3: another fleet run)
 #   fleet join                 put back in prod every server that may serve it
 #                              (at prod's commit, free), taking none out (fleet
-#                              health runs it hourly)
+#                              health runs it hourly); 3: ask again, as another
+#                              fleet run holds the lock or a server it started
+#                              is not up yet
 #   fleet serve SERVER...      give prod's tunnel to exactly SERVER..., whatever commit
 #                              they run: they connect, then the others finish their
 #                              requests and leave (a release). 75, nothing changed,
@@ -1584,8 +1586,8 @@ leave_prod() {
 # Start the workloads (ship start: only those not running) of every free server
 # that does not serve and nobody waits for, as a holder may have stopped
 # Bitview before letting go; one that crashed stays down to be looked at (status
-# 2), as health says. It serves some minutes on, and the next join, in the
-# hour, gains it: nothing here waits for it.
+# 2), as health says. It serves some minutes on: join then exits 3, so its
+# caller asks again (server-lock's back_in, else the hourly one) and gains it.
 start_free() {
     local server code
     for server in $(servers); do
@@ -1595,6 +1597,7 @@ start_free() {
             [ "$code" -ne 2 ] || continue
             echo "$(utc) $server: free and not serving: starting its workloads"
             on "$server" "SHIP_WHY='fleet join' $SHIP start" || echo "$server: its workloads did not start." >&2
+            started=1
         fi
     done
 }
@@ -1612,10 +1615,12 @@ join_prod() {
     work="$(mktemp -d)"
     trap 'unhold; rm -rf "$work" "$LOCK"' EXIT
     roles
+    started=
     start_free
     gain_only=1
     converge
     announce_pages
+    [ -z "$started" ] || exit 3
 }
 
 # Prod's tunnel to exactly SERVER..., all of them or nothing changed: at least

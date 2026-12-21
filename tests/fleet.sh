@@ -382,6 +382,7 @@ check "fleet role names those out next" eval \
 sim_hold m4-2
 check "a join puts back the one whose hold ended, not one held" eval 'sim_fleet join && sim_final "m4-1 m6-1 m4-2" P0 && sim_floors'
 sim_hold m4-2
+sim_hold m6-2
 sim_fleet tunnels > /dev/null
 sim_fleet leave m6-2 > /dev/null
 echo N9 > "$SIM/m/m6-2/installed"
@@ -415,7 +416,7 @@ check "a server someone waits for stays out" eval 'sim_fleet join && ! grep -qx 
 sim_four P0
 sim_fleet leave m6-2 > /dev/null
 echo -1 > "$SIM/m/m6-2/down"
-check "a join starts the Bitview a free server's holder stopped" eval 'sim_fleet join && [ "$(cat "$SIM/m/m6-2/down")" -ge 0 ]'
+check "a join starts the Bitview a free server's holder stopped, and says to ask again (3)" eval 'status_is 3 sim_fleet join && [ "$(cat "$SIM/m/m6-2/down")" -ge 0 ]'
 echo 0 > "$SIM/m/m6-2/down"
 check "and the next, once it serves, puts it back in prod" eval \
     'sim_fleet join && sim_final "m4-1 m6-1 m4-2 m6-2" P0 && sim_floors'
@@ -442,9 +443,10 @@ touch "$SIM/m/m6-2/crashed"
 check "nor on one whose workload crashed, which stays down to be looked at" stopped_stays
 
 # brain's server-lock, ending a hold, joins in the background: the caller's process group killed right after (a tool's
-# exit) must not end the join.
+# exit) must not end the join, which asks again until the Bitview that holder stopped serves.
 sim_four P0
 sim_fleet leave m6-2 > /dev/null
+echo -1 > "$SIM/m/m6-2/down"
 mkdir -p "$TMP/bin" "$TMP/locks"
 cp "${BRAIN:-$HOME/Developer/brain}/bin/server-lock" "$TMP/bin/m6-2-lock"
 printf '#!/bin/sh\n' > "$TMP/bin/lock"
@@ -465,7 +467,7 @@ release_then_kill() {
     done
     return 1
 }
-check "a server's release, its caller's process group killed right after, still has the server join prod" release_then_kill
+check "a server's release, its caller's process group killed right after, still starts its stopped Bitview and has it join prod" release_then_kill
 sim_four P0
 sim_fleet leave m6-2 > /dev/null
 mkdir -p "$dots_state/fleet.lock"
@@ -491,6 +493,7 @@ check "one in prod stays, though held" eval 'sim_fleet serve m4-2 m6-2 && in_pro
 sim_hold m6-1 bench
 check "one out of prod that someone else holds is not given it: 75, nothing changed" eval 'status_is 75 sim_fleet serve m4-2 m6-1 && in_prod "m4-2@P1 m6-2@P1"'
 sim_hold m6-1
+sim_hold m6-2
 echo 9 > "$SIM/m/m6-1/down"
 check "and so is one that does not serve" eval '! sim_fleet serve m4-2 m6-1 && in_prod "m4-2@P1 m6-2@P1"'
 
