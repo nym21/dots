@@ -207,8 +207,11 @@ start_tunnel() {
     # they arrive and replace it: without it, those first requests get a 503.
     # --log-directory keeps its own messages past a restart, in cloudflared.log
     # there, which it cuts at 1 MB, keeping 5 older ones. (--logfile has no limit.)
-    cloudflared tunnel --log-directory "${LOG%/*}/cloudflared-${NAMES[$1]}" run --protocol http2 \
-        --url "http://localhost:$PORT" --token-file <(printf '%s' "${TOKENS[$1]}") &
+    # The hangup ignored: when Bitview's loop dies, its Rex block hangs up, and
+    # cloudflared would die of it without leaving Cloudflare, whose edge then
+    # answered 502 for 9 seconds (m6-1, 12-21); this script ends it in order.
+    (trap '' HUP && exec cloudflared tunnel --log-directory "${LOG%/*}/cloudflared-${NAMES[$1]}" run \
+        --protocol http2 --url "http://localhost:$PORT" --token-file <(printf '%s' "${TOKENS[$1]}")) &
     PIDS[$1]=$!
     unset "PORTS[$1]" "EXITED[$1]"
 }

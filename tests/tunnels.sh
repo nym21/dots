@@ -2,11 +2,11 @@
 # server/tunnels.sh, alone and as Bitview's loop (workloads.sh) runs it. Alone:
 # taking its token file, set's leave and join, while serving and while
 # waiting, one tunnel's crash, a stray cloudflared reaped, bitcoind ending and
-# a hung Bitview, a start after a crash, and the transition log. In the loop:
-# a stop, interrupted midway, sends Bitview TERM only once every tunnel has
-# ended; Bitview killed, its loop killed or the tunnels' own process killed
-# takes them down within seconds; stop tunnels keeps them down until start,
-# and a stop while they wait to start again starts none. With a stand-in
+# a hung Bitview, a start after a crash, a hangup, and the transition log. In
+# the loop: a stop, interrupted midway, sends Bitview TERM only once every
+# tunnel has ended; Bitview killed, its loop killed or the tunnels' own
+# process killed takes them down within seconds; stop tunnels keeps them down
+# until start, and a stop while they wait to start again starts none. With a stand-in
 # cloudflared that only waits, and once told to stop, ends half a second
 # later, as one finishing its last requests, a stand-in Bitview answering 200
 # to each request, both writing their starts and ends in $TMP/events in order,
@@ -27,17 +27,25 @@ cat > "$TMP/cloudflared.c" <<'EOF'
 #include <signal.h>
 #include <stdio.h>
 #include <unistd.h>
+// TERM caught, the rest at their default, as cloudflared's Go runtime has
+// them: a hangup ends it. (In sigwait, macOS ended it on no hangup.)
+static volatile sig_atomic_t stop;
+static void term(int signal) {
+    stop = 1;
+}
 int main(void) {
-    sigset_t term;
     char pid[16];
-    int signal, events = open(EVENTS, O_WRONLY | O_APPEND | O_CREAT, 0600);
+    sigset_t term_only, none;
+    int events = open(EVENTS, O_WRONLY | O_APPEND | O_CREAT, 0600);
     int pids = open(PIDS, O_WRONLY | O_APPEND | O_CREAT, 0600);
+    sigemptyset(&none);
+    sigemptyset(&term_only);
+    sigaddset(&term_only, SIGTERM);
+    sigprocmask(SIG_BLOCK, &term_only, 0);
+    signal(SIGTERM, term);
     write(pids, pid, snprintf(pid, sizeof pid, "%d\n", getpid()));
     write(events, "cf-start\n", 9);
-    sigemptyset(&term);
-    sigaddset(&term, SIGTERM);
-    sigprocmask(SIG_BLOCK, &term, 0);
-    sigwait(&term, &signal);
+    while (!stop) sigsuspend(&none);
     usleep(access(SLOW, F_OK) == 0 ? 5000000 : 500000);
     write(events, "cf-end\n", 7);
     return 0;
@@ -188,6 +196,9 @@ check "it starts a tunnel for each token" until_true eval '[ "$(count)" -eq 3 ]'
 check "and says each is ready" until_true eval '[ "$(ready_count)" -eq 3 ]'
 check "the log has each connected" until_true eval '[ "$(grep -c " connected$" "$log")" -eq 3 ]'
 before="$(tunnels)"
+kill -HUP $before
+sleep 0.5
+check "a hangup, as of its loop's Rex block, ends no cloudflared" [ "$(tunnels)" = "$before" ]
 
 check "set returns once the tunnels dropped have ended" eval 'tokens "m4-1 tok-own" | "$script" set m4-1'
 check "only the own tunnel is left" [ "$(count)" -eq 1 ]
