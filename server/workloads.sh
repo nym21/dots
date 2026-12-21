@@ -309,6 +309,19 @@ start() {
 # interrupted. A timeout fails and leaves the mini as it is: the loop ends
 # once the workload has, and nothing starts it again but ship start, an
 # update or a reboot.
+# Whether the stop of NAME, sent to TARGET, is still under way: TARGET runs,
+# or for the tunnels, Bitview's loop still records them, as for up to a second
+# after their end. A start before it took the stop in would read it as a crash
+# and start them only 10 seconds later.
+stopping() {
+    local child=''
+    if [ "$1" = tunnels ]; then
+        looping bitviewd && read -r _ _ child < "$(loop_file bitviewd)" && [ "$child" = "$2" ]
+    else
+        kill -0 "$2" 2>/dev/null
+    fi
+}
+
 stop_one() {
     local name="$1" waited=0 target=''
     if [ "$name" = tunnels ]; then
@@ -323,7 +336,7 @@ stop_one() {
     echo "$name: stopping"
     note "$name" stop
     kill -TERM "$target" 2>/dev/null || true
-    while kill -0 "$target" 2>/dev/null; do
+    while stopping "$name" "$target"; do
         sleep 1
         waited=$((waited + 1))
         if [ "$waited" -ge 1800 ]; then

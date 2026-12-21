@@ -6,11 +6,12 @@
 # the loop: a stop, interrupted midway, sends Bitview TERM only once every
 # tunnel has ended; Bitview killed, its loop killed or the tunnels' own
 # process killed takes them down within seconds; stop tunnels keeps them down
-# until start, and a stop while they wait to start again starts none. With a stand-in
-# cloudflared that only waits, and once told to stop, ends half a second
-# later, as one finishing its last requests, a stand-in Bitview answering 200
-# to each request, both writing their starts and ends in $TMP/events in order,
-# and fakes for what else they ask of the mini. Every script runs on
+# until start, which has them serve at once, and a stop while they wait to
+# start again starts none. With a stand-in cloudflared that only waits, and
+# once told to stop, ends half a second later, as one finishing its last
+# requests, a stand-in Bitview answering 200 to each request, both writing
+# their starts and ends in $TMP/events in order, and fakes for what else they
+# ask of the mini. Every script runs on
 # /bin/bash, macOS's own 3.2, the minis' only one. Only the test's own
 # processes are ended, by their pids.
 # shellcheck disable=SC2016,SC2034,SC2086 # ON_EXIT, expanded when it runs; the list counted by its words
@@ -381,6 +382,11 @@ check "they stay down, nothing to start them" status_is 2 "${workloads[@]}" pid 
 # (start removes the flag, then finds Bitview running.)
 rm "$running/tunnels.off"
 check "start has them serve again" until_true serving
+exited="$(grep -c "tunnels exited" "$log")"
+"${workloads[@]}" stop tunnels > "$TMP/stop.log" 2>&1
+rm "$running/tunnels.off"
+check "a start right after their stop, as ship apply's restart, has them serve at once" within 3 serving
+check "and logs no crash" [ "$(grep -c "tunnels exited" "$log")" = "$exited" ]
 
 kill -9 "$("${workloads[@]}" pid tunnels)"
 sleep 1
