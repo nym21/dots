@@ -34,41 +34,44 @@
 # ~/Developer/refs/<repo> with a .git dir) own target/ or a dir in it such as
 # cargo-hawk's target/hawk, a tree in the build cache
 # (~/Library/Caches/bitview-build: bitview-bin's slots, land), or a throwaway
-# tree in a dated scratch dir (~/Developer/brain/bin/scratch JOB), which
-# disk-tidy deletes by its date. Any other target is refused: worktree and
+# tree in a dated scratch dir (~/Developer/brain/bin/scratch JOB), deleted by
+# its date (below). Any other target is refused: worktree and
 # scratchpad targets were found only once the disk filled (2026-11-25, 11-28).
 # An install with --path builds in that workspace's target/, which is checked
 # as a build's is; one given a target (--target-dir or CARGO_TARGET_DIR) may
 # use only the cache or scratch trees; any other builds in a temp dir Cargo
 # deletes. Profiles are found up to three levels down (26-29 ms on mono's and
-# a slot's target, measured 11-29, only under the floor).
+# a slot's target, measured 11-29).
 # A linked worktree (its .git is a file) builds nothing, wherever its target
 # points and inside a hold too: its commits build in fixed trees instead
 # (2026-12-14: a seat's scratch target passed the rule above). Listing,
 # formatting and clean still pass.
-# Free space is checked when a build takes its target, after its lock, the one
-# moment the target is known idle: under 150 GiB it drops the target's
-# incremental/ (our crates rebuild, dependencies stay), under 100 GiB every
-# profile of it (a cold build). Cargo's own locks, taken without waiting,
-# prove no other build holds a profile; one in use is left and named.
+# This script is the one deleter inside Cargo targets. A trim runs, detached,
+# at every grant of the lock and, under a free-space floor, from disk-tidy
+# (`cargo --one-cargo-trim FREE_GIB`, which waits). In this order:
+#   1. every profile of a dated scratch target of an earlier day (its job is over),
+#   2. under FREE_GIB only: those of today's,
+#   3. profiles of the checkouts' and the build cache's targets, least recently
+#      used first (newest file in the profile) while they total over
+#      ONE_CARGO_BUDGET_GIB (140: the four live warm targets, the cache's land,
+#      slot1 and slot2 and neon-mono's, measured 113 GiB on 2026-12-21) and,
+#      under FREE_GIB, until that much is free.
+# A profile some build holds is left: Cargo's own locks, taken without waiting,
+# prove no build holds it. Two deleters (this and disk-tidy's own rules) had wiped
+# warm caches hourly, 50 s builds taking 5-9 min (2026-12-19).
 #
-# That prune sees only the target a build takes, so idle ones kept 250 GiB
-# while the disk fell to 55 (2026-11-30). `cargo --one-cargo-prune BELOW_GIB
-# HARD_GIB TARGET...` (disk-tidy's) runs the same prune on each target in turn,
-# with those two limits, waiting for each delete so the next reads the space it
-# freed.
-#
-# States x events for that prune:
-#   another build holds the profile   -> left, named on stderr and in the log
+# States x events:
+#   another build holds the profile   -> left, named in the log
 #   a build starts during the move    -> it waits on Cargo's lock, then
 #                                        rebuilds what went
+#   a trim runs already               -> a grant's skips; disk-tidy's waits
 #   killed mid-move or mid-rm         -> entries were renamed to .drop-* under
-#                                        the target, whole; the next prune of
-#                                        that target deletes them
+#                                        the target, whole; the next trim of
+#                                        any target deletes them
 #   the rm outlives the build         -> fine: it is detached and holds no
 #                                        lock pipe, so the cargo lock frees
-#   df fails                          -> warned, no prune, the build runs
-#   an idle prune's rm fails          -> exits non-zero, naming the target
+#   df fails, or an rm fails          -> disk-tidy's run exits non-zero; a
+#                                        grant's logs it and the build runs
 real="$HOME/.cargo/bin/cargo"
 self=/opt/homebrew/bin/cargo
 lock="$HOME/Developer/brain/bin/lock"
@@ -125,7 +128,7 @@ fi
 # 27 min (2026-11-18).
 sub=
 skip=
-if [ "${1:-}" = --one-cargo-prune ]; then sub=prune-idle; shift; fi
+if [ "${1:-}" = --one-cargo-trim ]; then sub=trim; shift; fi
 if [ "${1:-}" = --one-cargo-hold ]; then
     shift
     if [ -n "${ONE_CARGO_HELD:-}" ]; then exec "$@"; fi
@@ -169,7 +172,7 @@ exec /usr/bin/perl -e '
     use IPC::Open2 qw(open2);
     use POSIX qw(_exit setsid);
     use Time::HiRes qw(time sleep);
-    use constant { FLOOR_GIB => 150, HARD_GIB => 100 };
+    use constant BUDGET_GIB => 140;
     my ($sub, $self, $lock) = splice(@ARGV, 0, 3);
     my $home = $ENV{HOME};
     my $log_path = "$home/Library/Logs/cargo-shim.log";
@@ -248,65 +251,81 @@ exec /usr/bin/perl -e '
             if $owner ne $root;
         return $target;
     }
-    # Profiles are renamed aside to .drop-* under Cargo locks, then a detached rm deletes them so the build need not
-    # wait; see the header.
-    sub prune {
-        my ($target, $below, $hard, $wait) = @_;
-        open(my $df, "-|", "/bin/df", "-k", $target) or return warn "one-cargo: df: $!\n";
+    sub free_gib {
+        open(my $df, "-|", "/bin/df", "-k", $home) or die "one-cargo: df: $!\n";
         my (undef, $line) = <$df>;
         close $df;
-        my $kib = (split " ", $line // "")[3] // "";
-        $kib =~ /\A\d+\z/ or return warn "one-cargo: cannot read free space at $target\n";
-        my $gib = $kib / 1048576;
-        return if $gib >= $below;
-        my $whole = $gib < $hard;
+        ((split " ", $line // "")[3] // "") =~ /\A(\d+)\z/ or die "one-cargo: cannot read free space at $home\n";
+        $1 / 1048576;
+    }
+    # A profile is a dir holding a .cargo-lock, found up to three levels down; its entries are renamed aside to .drop-*
+    # under the Cargo locks, then deleted.
+    sub trim {
+        my ($free, $wait) = @_;
+        my $budget = ($ENV{ONE_CARGO_BUDGET_GIB} // BUDGET_GIB) * 2**30;
+        # The log doubles as the lock: one trim at a time.
+        open(my $log, ">>", $log_path) or die "one-cargo: $log_path: $!\n";
+        flock($log, $wait ? LOCK_EX : LOCK_EX | LOCK_NB) or return;
         my $glob = sub { bsd_glob(($_[0] =~ s/([\\*?\[\]{}~])/\\$1/gr) . $_[1]) };
-        my ($n, $dropped, @busy) = (0, 0);
-        for my $profile (map { s{/\.cargo-lock\z}{}r } map { $glob->($target, $_) } "/*/.cargo-lock", "/*/*/.cargo-lock", "/*/*/*/.cargo-lock") {
+        my $rm = sub { @_ and system("/bin/rm", "-rf", @_) == 0 || die "one-cargo: cannot delete @_\n" };
+        my $today = POSIX::strftime("%F", localtime);
+        my %class;   # target -> 0 scratch of an earlier day, 1 of today, 2 warm
+        $class{$_} = 2 for map { $glob->($home, $_) } "/Library/Caches/bitview-build/*/target*",
+            "/Library/Caches/bitview-build/*-target", "/Developer/refs/*/target", "/Developer/*/target";
+        for my $t (map { $glob->($home, "/Library/Caches/brain-scratch/[0-9][0-9][0-9][0-9]-[0-1][0-9]-[0-3][0-9]$_") } "/*/*target*", "/*/*/*target*") {
+            $class{$t} = $t =~ m{/brain-scratch/(\d{4}-\d\d-\d\d)/} && $1 lt $today ? 0 : 1;
+        }
+        my @units;
+        for my $t (grep { -d } keys %class) {
+            $rm->(map { $glob->($t, $_) } "/.drop-*", "/*/.drop-*", "/*/*/.drop-*");
+            for my $profile (map { s{/\.cargo-lock\z}{}r } map { $glob->($t, $_) } "/*/.cargo-lock", "/*/*/.cargo-lock", "/*/*/*/.cargo-lock") {
+                opendir(my $dir, $profile) or next;
+                my @entries = grep { !/\A(?:\.\.?|\.cargo.*-lock)\z/ } readdir $dir;
+                my $used = 0;
+                for (@entries) { my $m = (lstat "$profile/$_")[9]; $used = $m if defined $m && $m > $used }
+                push @units, { dir => $profile, target => $t, class => $class{$t}, used => $used, entries => \@entries } if @entries;
+            }
+        }
+        my %kib;
+        if (@units) {
+            open(my $du, "-|", "/usr/bin/du", "-sk", "--", map { $_->{dir} } @units) or die "one-cargo: du: $!\n";
+            /\A(\d+)\t(.*)\n\z/s and $kib{$2} = $1 while <$du>;
+        }
+        my $warm = 0;
+        $warm += ($kib{$_->{dir}} // 0) * 1024 for grep { $_->{class} == 2 } @units;
+        my ($n, $dropped, $freed, @busy) = (0, 0, 0);
+        for my $u (sort { $a->{class} <=> $b->{class} || $a->{used} <=> $b->{used} } @units) {
+            my $short = $free && free_gib() < $free;
+            next unless $u->{class} == 0 || $short && $u->{class} == 1 || $u->{class} == 2 && ($short || $warm > $budget);
+            my $profile = $u->{dir};
             my @files = $glob->($profile, "/.cargo*-lock");
             my @held = map { my $f; open($f, "<", $_) && flock($f, LOCK_EX | LOCK_NB) ? $f : () } @files;
             if (@held < @files) { push @busy, $profile; next }
-            opendir(my $dir, $profile) or next;
-            for (grep { $whole ? !/\A(?:\.\.?|\.cargo.*-lock)\z/ : $_ eq "incremental" } readdir $dir) {
-                rename("$profile/$_", "$target/.drop-$$-" . $n++) ? $dropped++ : warn "one-cargo: cannot move $profile/$_ aside: $!\n";
+            my @drops;
+            for (@{ $u->{entries} }) {
+                rename("$profile/$_", $drops[@drops] = "$u->{target}/.drop-$$-" . $n++) or warn "one-cargo: cannot move $profile/$_ aside: $!\n";
             }
-        }
-        # Also leftovers of a nested target (target/hawk/.drop-*), whose own prune may never come back to them.
-        if (my @drops = map { $glob->($target, $_) } "/.drop-*", "/*/.drop-*", "/*/*/.drop-*") {
-            my $pid = $wait ? undef : fork;
-            if ($wait) { system("/bin/rm", "-rf", @drops) == 0 or die "one-cargo: cannot delete what was dropped from $target\n" }
-            elsif (defined $pid && !$pid) {
-                setsid();
-                fork and _exit(0);
-                POSIX::close($_) for 3 .. 255;
-                open(STDIN, "<", "/dev/null");
-                open(STDOUT, ">", "/dev/null");
-                open(STDERR, ">", "/dev/null");
-                exec "/bin/rm", "-rf", @drops;
-                _exit(1);
-            }
-            waitpid($pid, 0) if $pid;
+            $rm->(@drops);
+            $dropped++;
+            $freed += $kib{$profile} // 0;
+            $warm -= ($kib{$profile} // 0) * 1024 if $u->{class} == 2;
         }
         return unless $dropped || @busy;
-        my $what = $whole ? "every profile" : "incremental/";
-        printf STDERR "cargo: %.0f GiB free, dropped %s of %s%s\n", $gib, $what, $target, @busy ? "; in use, left: @busy" : "";
-        open(my $log, ">>", $log_path) or return;
-        printf {$log} "time=%.3f prune=%s free_gib=%.1f dropped=%d busy=%d target=\"%s\"\n",
-            time, $whole ? "profiles" : "incremental", $gib, $dropped, scalar @busy, $target;
+        printf {$log} "time=%.3f trim dropped=%d freed_gib=%.1f busy=%d warm_gib=%.1f\n", time, $dropped, $freed / 1048576, scalar @busy, $warm / 2**30;
+        print {$log} "trim: in use, left: $_\n" for @busy;
     }
-    if ($sub eq "prune-idle") {
-        my (undef, $below, $hard, @targets) = @ARGV;
-        prune($_, $below, $hard, 1) for grep { -d } @targets;
+    if ($sub eq "trim") {
+        ($ARGV[1] // 0) =~ /\A\d+(?:\.\d+)?\z/ or die "one-cargo: --one-cargo-trim takes the GiB to leave free, or nothing\n";
+        trim($ARGV[1] // 0, 1);
         exit 0;
     }
     my $target = own_target();
     # No incremental cache in a build-cache or scratch target (a checkout keeps it in its own target): it was 37 GB of
-    # a 47 GB slot target, and the free-space prune dropped it on nearly every grant (425 drops, ~310 grants, 12-19), so
+    # a 47 GB slot target, and the old free-space prune dropped it on nearly every grant (425 drops, ~310 grants, 12-19), so
     # it sped up nothing, while its writes drove disk-tidy to wipe the profiles of every idle target each hour.
     $ENV{CARGO_INCREMENTAL} //= 0 if defined $target && $target =~ m{\A\Q$home\E/Library/Caches/};
     if (length($ENV{ONE_CARGO_HELD} // "")) {
         $ENV{ONE_CARGO_NESTED} = 1;
-        prune($target, FLOOR_GIB, HARD_GIB) if defined $target;
         exec { $ARGV[0] } @ARGV or die "one-cargo: $ARGV[0]: $!\n";
     }
     my $queued = time;
@@ -318,7 +337,20 @@ exec /usr/bin/perl -e '
     my ($slot) = (<$held> // "") =~ /\Aheld ([12])\n\z/ or die "one-cargo: lock hold ended without holding\n";
     my @run = ($first ? () : ("nice", "-n", "10"), @ARGV);
     print STDERR "cargo slot $slot\n" if time - $queued > 1;
-    prune($target, FLOOR_GIB, HARD_GIB) if defined $target;
+    # The trim runs detached, at low priority: the build need not wait for it, and it holds no lock pipe.
+    my $pid = fork;
+    if (defined $pid && !$pid) {
+        setsid();
+        fork and _exit(0);
+        POSIX::close($_) for 3 .. 255;
+        open(STDIN, "<", "/dev/null");
+        open(STDOUT, ">", "/dev/null");
+        open(STDERR, ">", "/dev/null");
+        setpriority(0, 0, 10);
+        eval { trim(0, 0); 1 } or do { open(my $log, ">>", $log_path) and print {$log} "trim: $@" };
+        _exit(0);
+    }
+    waitpid($pid, 0) if $pid;
     $ENV{ONE_CARGO_SLOT} = $slot;
     $ENV{ONE_CARGO_HELD} = 1;
     # A hold script never gets the pipe (it stays close-on-exec); see the header.
