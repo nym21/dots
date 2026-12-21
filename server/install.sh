@@ -102,15 +102,23 @@ binary_stale() {
     return 1
 }
 
-# A server's stop takes the tunnels down first, and they come
-# back once it answers again (tunnels.sh).
+# Whether PID started before FILE last changed, as a pull does: bash keeps
+# running the script it started with.
+started_before() {
+    [ "$(stat -f %m "$1")" -gt \
+        "$(LC_ALL=C date -j -f '%a %b %d %T %Y' "$(LC_ALL=C ps -o lstart= -p "$2" | xargs)" +%s)" ]
+}
+
+# Bitview's stop takes its tunnels down first, and they come back once it
+# answers again (tunnels.sh).
 restart=''
 if stale bitviewd; then
     restart="$restart bitviewd"
 fi
-# Only the tunnels workload runs cloudflared on a mini.
+# Only the tunnels run cloudflared on a mini.
 # shellcheck disable=SC2046
-if "$SERVER_DIR/workloads.sh" pid tunnels >/dev/null && { binary_stale cloudflared $(pgrep -x cloudflared) || "$SERVER_DIR/workloads.sh" stale tunnels; }; then
+if tunnels="$("$SERVER_DIR/workloads.sh" pid tunnels)" &&
+    { binary_stale cloudflared $(pgrep -x cloudflared) || started_before "$SERVER_DIR/tunnels.sh" "$tunnels"; }; then
     restart="$restart tunnels"
 fi
 # Everything else needs Bitcoin Core, so it all stops with it.

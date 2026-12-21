@@ -3,28 +3,30 @@
 set -euo pipefail
 
 # Start or stop Bitcoin Core, Bitview, and this mini's Cloudflare tunnels.
-# Each runs in its own block of the Rex session "server", under the Rex server, whose Full Disk Access reaches the external volume and
-# survives Rex updates. A workload that fails is logged, with the end of its
+# Bitcoin Core and Bitview each run in their own block of the Rex session
+# "server", under the Rex server, whose Full Disk Access reaches the external
+# volume and survives Rex updates; the tunnels run beside Bitview, in its loop
+# and its block, and serve only while it does (tunnels.sh). A stop of Bitview
+# takes its tunnels down first, their last requests done, and its end takes
+# them down at once. A workload that fails is logged, with the end of its
 # output, and stays down to be looked at. Meanwhile the tunnels are down, so
 # the other servers serve and the hourly fleet health says so (Cloudflare
-# alerts only on prod's tunnel, down and healthy again). Only the tunnels start again, 10 seconds later, as each of their
-# cloudflareds does on its own. The workloads start again at boot,
-# after rex.sh restarts the Rex server, and on ship start. Before bitcoind or
-# bitviewd stops, stop takes the tunnels down, their last requests done, and
-# the moment one ends, its supervisor tells them (tunnels.sh down). Each stop
-# and start is logged in tunnels.log with who asked and why, ship's caller
-# (SHIP_WHY), and each exit no stop asked for with its status.
+# alerts only on prod's tunnel, down and healthy again). Only the tunnels
+# start again, 10 seconds later, as each of their cloudflareds does on its
+# own. The workloads start again at boot, after rex.sh restarts the Rex
+# server, and on ship start. Each stop and start is logged in tunnels.log with
+# who asked and why, ship's caller (SHIP_WHY), and each exit no stop asked for
+# with its status.
 #
 #   workloads.sh start            start what is not running, in order
-#   workloads.sh stop [NAME...]   stop all, or the NAMEs, cleanly and in order
+#   workloads.sh stop [NAME...]   stop all, or the NAMEs, cleanly and in order;
+#                                 the tunnels stay down until start
 #   workloads.sh boot             wait for the Rex server and the external
 #                                 volume, then run start in its own block
 #   workloads.sh pid NAME         the pid of NAME as this script runs it, the
 #                                 one definition of "running": exit 0 when it
 #                                 runs, 1 when its loop will start it again (the
-#                                 tunnels' 10 seconds), 2 when nothing runs it
-#   workloads.sh stale NAME       exit 0 when NAME runs a script older than
-#                                 its file, as after a pull
+#                                 tunnels' 10 seconds), 2 when nothing will
 #
 # NAMEs are bitcoind, bitviewd, and tunnels.
 
@@ -35,7 +37,7 @@ export PATH="$HOME/.cargo/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/
 source "$SERVER_DIR/crate.sh"
 
 usage() {
-    echo "Usage: $0 start | stop [bitcoind | bitviewd | tunnels]... | boot | pid NAME | stale NAME" >&2
+    echo "Usage: $0 start | stop [bitcoind | bitviewd | tunnels]... | boot | pid NAME" >&2
     exit 1
 }
 
@@ -55,12 +57,17 @@ script() {
 # Workload NAME is the child of its loop, which holds an exclusive flock on
 # RUNNING_DIR/NAME.loop for as long as it lives (the kernel frees it when the
 # loop dies, kill -9 and reboots included) and writes there "LOOP CHILD", its
-# own pid and its child's, rewritten in place, as the lock goes with the file.
-# A process of the same name that something else started, as a seat's own
-# bitviewd on a next mini, is none of its business.
+# own pid and its child's, and Bitview's "LOOP CHILD TUNNELS", rewritten in
+# place, as the lock goes with the file. A process of the same name that
+# something else started, as a seat's own bitviewd on a next mini, is none of
+# its business.
 loop_file() {
     echo "$RUNNING_DIR/$1.loop"
 }
+
+# Present while the tunnels were stopped (stop tunnels): Bitview's loop starts
+# them again only once start removes it.
+TUNNELS_OFF="$RUNNING_DIR/tunnels.off"
 
 # Whether NAME's loop lives, holding its lock: a shared one can't be had beside it.
 # Shared, so two tests never see each other as the loop; the loop's own take
@@ -71,14 +78,23 @@ looping() {
 }
 
 # Print NAME's pid, the child of its live loop (0); 1 while its loop lives
-# without one, as between a tunnels crash and their restart; 2 when no loop
-# runs it.
+# without one, as between a tunnels crash and their restart; 2 when nothing
+# will run it.
 pid_of() {
     local loop='' child=''
-    looping "$1" || return 2
-    read -r loop child < "$(loop_file "$1")" || true
-    [ -n "$child" ] && [ "$(ps -o ppid= -p "$child" 2>/dev/null | tr -d ' ')" = "$loop" ] || return 1
-    echo "$child"
+    if [ "$1" = tunnels ]; then
+        looping bitviewd || return 2
+        read -r loop _ child < "$(loop_file bitviewd)" || true
+    else
+        looping "$1" || return 2
+        read -r loop child _ < "$(loop_file "$1")" || true
+    fi
+    if [ -n "$child" ] && [ "$(ps -o ppid= -p "$child" 2>/dev/null | tr -d ' ')" = "$loop" ]; then
+        echo "$child"
+        return 0
+    fi
+    [ "$1" != tunnels ] || [ ! -e "$TUNNELS_OFF" ] || return 2
+    return 1
 }
 
 # Log in tunnels.log, with what ship's caller said (SHIP_WHY): NAME stop|start:
@@ -86,15 +102,6 @@ pid_of() {
 note() {
     "$SERVER_DIR/tunnels.sh" note "$1" "$2:" "${SHIP_WHY:-not through ship: $(ps -o command= -p "$PPID")}" ||
         echo "$1: could not log its $2 in tunnels.log." >&2
-}
-
-# Take the tunnels down for server workload $1, run as PID $2, which stops or
-# ended: once its tunnels are down, while it still runs. Never for the tunnels
-# themselves. Run by stop, not the workload's supervisor, so one started with
-# an older workloads.sh is covered too.
-tunnels_down() {
-    [ "$1" != tunnels ] && [ -n "$2" ] || return 0
-    "$SERVER_DIR/tunnels.sh" down "$2" || echo "$1: its tunnels did not confirm they are down; it goes on." >&2
 }
 
 # Exit STATUS as words: the signal that ended it, if one did.
@@ -106,7 +113,8 @@ exit_text() {
     fi
 }
 
-# Log that workload $1 exited with status $2, and keep the end of its output.
+# Log that workload $1 exited with status $2, and keep the end of its output,
+# in its block, or block $3.
 crashed() {
     local stamp own
     stamp="$(date +%Y-%m-%dT%H:%M:%S)"
@@ -114,7 +122,7 @@ crashed() {
     echo "$stamp $1 exited with status $2" >> "$CRASH_LOG"
     own="$(own_log "$1")"
     {
-        rex capture -s "$SESSION" -b "$1" 2>/dev/null | tail -n 200 || true
+        rex capture -s "$SESSION" -b "${3:-$1}" 2>/dev/null | tail -n 200 || true
         if [ -n "$own" ] && [ -f "$own" ]; then
             echo "--- The end of $own:"
             tail -n 200 "$own"
@@ -151,15 +159,17 @@ trim() {
     done
 }
 
-# Run workload $1 until it exits, logging a failing exit; only the tunnels
-# start again, 10 seconds later. TERM, which stop sends, passes on to the
-# workload and ends the loop once it has exited, whatever its status. Each
-# start of Bitview records the mode and build it runs in RUNNING_DIR.
-# Meanwhile its window is kept small. The lock is fd 9 (bash 3.2, the minis'
-# own, has no named fds), which no child keeps; a write that fails, as on a
-# full disk, ends nothing: the workload runs on, read as restarting.
+# Run workload $1 until it exits, logging a failing exit, and Bitview's
+# tunnels beside Bitview. TERM, which stop sends, or INT or HUP, ends the loop
+# once the workload has exited, whatever its status: Bitview's tunnels end
+# first, their last requests done, then it gets TERM. Its end takes them down
+# at once. Each start of Bitview records the mode and build it runs in
+# RUNNING_DIR. Meanwhile its window is kept small. The loop looks each second,
+# cut short by a stop. The lock is fd 9 (bash 3.2, the minis' own, has no
+# named fds), which no child keeps; a write that fails, as on a full disk,
+# ends nothing: the workload runs on, read as restarting.
 supervise() {
-    local name="$1" command pid='' status stopping=0 trimmer file
+    local name="$1" command pid='' status=0 stopping='' trimmer file tunnels='' tunnels_at=0
     command="$SERVER_DIR/$(script "$name")"
     file="$(loop_file "$name")"
     mkdir -p "$RUNNING_DIR"
@@ -169,45 +179,74 @@ supervise() {
     "$SERVER_DIR/workloads.sh" trim "$name" 9>&- &
     trimmer=$!
     trap 'kill "$trimmer" 2>/dev/null || true' EXIT
-    trap 'stopping=1; kill -TERM "$pid" 2>/dev/null || true' TERM INT HUP
-    while :; do
-        if [ "$name" = bitviewd ]; then
-            build_record bitviewd > "$RUNNING_DIR/bitviewd" || true
+    trap '[ -n "$stopping" ] || stopping=1' TERM INT HUP
+    if [ "$name" = bitviewd ]; then
+        build_record bitviewd > "$RUNNING_DIR/bitviewd" || true
+    fi
+    "$command" 9>&- &
+    pid=$!
+    echo "$$ $pid" > "$file" || echo "$name: could not record its pid in $file." >&2
+    while kill -0 "$pid" 2>/dev/null; do
+        if [ "$stopping" = 1 ]; then
+            stopping=2
+            end_tunnels
+            kill -TERM "$pid" 2>/dev/null || true
+        elif [ -z "$stopping" ] && [ "$name" = bitviewd ]; then
+            keep_tunnels
         fi
-        "$command" 9>&- &
-        pid=$!
-        # A stop before the line above had no pid to pass on.
-        [ "$stopping" -eq 0 ] || kill -TERM "$pid" 2>/dev/null || true
-        echo "$$ $pid" > "$file" || echo "$name: could not record its pid in $file." >&2
-        status=0
-        wait "$pid" || status=$?
-        # A trapped signal returns wait early; wait for the exit itself.
-        while kill -0 "$pid" 2>/dev/null; do
-            status=0
-            wait "$pid" || status=$?
-        done
-        # The tunnels go down at once, not at their next look, so none routes
-        # to a server that has ended.
-        echo "$$" > "$file" || true
-        tunnels_down "$name" "$pid"
-        if [ "$stopping" -eq 0 ]; then
-            "$SERVER_DIR/tunnels.sh" note "$name" exited: "$(exit_text "$status")" || true
-        fi
-        if [ "$stopping" -eq 1 ] || [ "$status" -eq 0 ]; then
-            exit "$status"
-        fi
-        # A crash that cannot be logged, as on a full disk, still restarts the
-        # tunnels: they come back once there is room again.
-        crashed "$name" "$status" || echo "$name: its exit could not be logged; see above." >&2
-        if [ "$name" != tunnels ]; then
-            echo "$name exited with status $status, logged in $CRASH_LOG; it stays down until ship start."
-            exit "$status"
-        fi
-        echo "$name exited with status $status; restarting in 10 seconds."
-        sleep 10 &
+        sleep 1 9>&- &
         wait $! || true
-        [ "$stopping" -eq 0 ] || exit 0
     done
+    wait "$pid" || status=$?
+    end_tunnels
+    if [ -z "$stopping" ]; then
+        "$SERVER_DIR/tunnels.sh" note "$name" exited: "$(exit_text "$status")" || true
+    fi
+    if [ -n "$stopping" ] || [ "$status" -eq 0 ]; then
+        exit "$status"
+    fi
+    crashed "$name" "$status" || echo "$name: its exit could not be logged; see above." >&2
+    echo "$name exited with status $status, logged in $CRASH_LOG; it stays down until ship start."
+    exit "$status"
+}
+
+# Run Bitview's tunnels while they are not stopped (TUNNELS_OFF), started
+# again 10 seconds after they end unasked. Called each second by its loop,
+# whose locals it shares.
+keep_tunnels() {
+    local status=0
+    if [ -n "$tunnels" ]; then
+        ! kill -0 "$tunnels" 2>/dev/null || return 0
+        wait "$tunnels" || status=$?
+        tunnels=''
+        echo "$$ $pid" > "$file" || true
+        if [ ! -e "$TUNNELS_OFF" ]; then
+            # Killed, as by kill -9, it left its cloudflareds serving with
+            # nothing watching: they end now, after their last requests
+            # (only tunnels.sh runs cloudflared on a mini).
+            pkill -x cloudflared || true
+            "$SERVER_DIR/tunnels.sh" note tunnels exited: "$(exit_text "$status")" || true
+            [ "$status" -eq 0 ] || crashed tunnels "$status" bitviewd || true
+            echo "The tunnels exited with status $status; they start again in 10 seconds."
+            tunnels_at=$((SECONDS + 10))
+        fi
+    fi
+    [ ! -e "$TUNNELS_OFF" ] && [ "$SECONDS" -ge "$tunnels_at" ] || return 0
+    "$SERVER_DIR/tunnels.sh" 9>&- &
+    tunnels=$!
+    echo "$$ $pid $tunnels" > "$file" || echo "tunnels: could not record their pid in $file." >&2
+}
+
+# End Bitview's tunnels, if they run, and wait for it: each tunnel's last
+# requests. A trapped signal returns wait early, so it waits again.
+end_tunnels() {
+    [ -n "$tunnels" ] || return 0
+    kill -TERM "$tunnels" 2>/dev/null || true
+    while kill -0 "$tunnels" 2>/dev/null; do
+        wait "$tunnels" || true
+    done
+    tunnels=''
+    echo "$$ $pid" > "$file" || true
 }
 
 session_exists() {
@@ -236,8 +275,7 @@ run_block() {
     fi
 }
 
-# Start workload $1 in its block. Unless $2 is "no-check", fail if it exits at
-# once.
+# Start workload $1 in its block, failing if it exits at once.
 start_one() {
     local name="$1"
     if looping "$name"; then
@@ -247,12 +285,10 @@ start_one() {
     echo "$name: starting"
     note "$name" start
     run_block "$name" "$SERVER_DIR/workloads.sh" supervise "$name"
-    if [ "${2:-}" != no-check ]; then
-        sleep 3
-        if ! looping "$name"; then
-            echo "$name exited; its block in the Rex session $SESSION shows why." >&2
-            exit 1
-        fi
+    sleep 3
+    if ! looping "$name"; then
+        echo "$name exited; its block in the Rex session $SESSION shows why." >&2
+        exit 1
     fi
 }
 
@@ -266,35 +302,37 @@ start() {
     exec 8>>"$RUNNING_DIR/start.lock"
     lockf -s -t 60 8 || { echo "Another start has held $RUNNING_DIR/start.lock for a minute." >&2; exit 1; }
     source "$SERVER_DIR/external.sh"
+    # Stopped tunnels start again: at once beside a Bitview that runs.
+    rm -f "$TUNNELS_OFF"
     start_one bitcoind
-    # Bitview waits in its block for Bitcoin Core's RPC (bitview.sh), and the
-    # tunnels in theirs until Bitview reaches the tip, or report that none runs
-    # on this mini, so start returns at once, whenever Core loads.
+    # Bitview waits in its block for Bitcoin Core's RPC (bitview.sh), and its
+    # tunnels until it reaches the tip, so start returns at once, whenever
+    # Core loads.
     start_one bitviewd
-    start_one tunnels no-check
 }
 
-# Stop workload $1 with TERM, which its loop passes on once, and wait for it to
-# shut down cleanly, which can take Bitcoin Core minutes. A timeout fails and
-# leaves the mini as it is: the loop ends once the workload has, and nothing
-# starts it again but ship start, an update or a reboot.
+# Stop workload $1 with TERM to its loop, which ends the workload, its
+# tunnels first for Bitview, and wait for it to shut down cleanly, which can
+# take Bitcoin Core minutes. The tunnels alone: TERM to them, kept down until
+# start. Once sent, the stop runs to its end, even if this one is
+# interrupted. A timeout fails and leaves the mini as it is: the loop ends
+# once the workload has, and nothing starts it again but ship start, an
+# update or a reboot.
 stop_one() {
-    local name="$1" waited=0 loop='' child
-    looping "$name" || return 0
-    read -r loop _ < "$(loop_file "$name")" || true
-    [ -n "$loop" ] || { echo "$name: no loop pid in $(loop_file "$name") to stop." >&2; return 1; }
+    local name="$1" waited=0 target=''
+    if [ "$name" = tunnels ]; then
+        mkdir -p "$RUNNING_DIR"
+        touch "$TUNNELS_OFF"
+        target="$(pid_of tunnels)" || return 0
+    else
+        looping "$name" || return 0
+        read -r target _ < "$(loop_file "$name")" || true
+        [ -n "$target" ] || { echo "$name: no loop pid in $(loop_file "$name") to stop." >&2; return 1; }
+    fi
     echo "$name: stopping"
     note "$name" stop
-    # The tunnels go down first, while the server still answers. A stop that
-    # ends before its TERM (Ctrl-C while they drain) gives them back.
-    child="$(pid_of "$name" || true)"
-    # shellcheck disable=SC2064 # child as it is now, a local
-    trap "\"\$SERVER_DIR/tunnels.sh\" up '$child'" EXIT
-    trap 'exit 130' INT HUP TERM
-    tunnels_down "$name" "$child"
-    kill -TERM "$loop" 2>/dev/null || true
-    trap - EXIT INT HUP TERM
-    while looping "$name"; do
+    kill -TERM "$target" 2>/dev/null || true
+    while kill -0 "$target" 2>/dev/null; do
         sleep 1
         waited=$((waited + 1))
         if [ "$waited" -ge 1800 ]; then
@@ -308,27 +346,11 @@ stop_one() {
     echo "  stopped after ${waited}s"
 }
 
-# Whether workload $1 started before its script last changed, as a pull does:
-# bash keeps running the script it started with.
-stale() {
-    local pid
-    pid="$(pid_of "$1")" || return 1
-    [ "$(stat -f %m "$SERVER_DIR/$(script "$1")")" -gt \
-        "$(LC_ALL=C date -j -f '%a %b %d %T %Y' "$(LC_ALL=C ps -o lstart= -p "$pid" | xargs)" +%s)" ]
-}
-
 stop() {
-    local names="${*:-bitcoind bitviewd tunnels}" name
+    local names="${*:-bitviewd bitcoind}" name
     for name in $names; do
         script "$name" >/dev/null
     done
-    # A server's stop takes along tunnels running an older tunnels.sh, which
-    # may not take down (tunnels_down) and would serve on in front of it; the
-    # next start starts them, as it does the server.
-    case " $names " in
-        *" tunnels "*) ;;
-        *) ! stale tunnels || names="$names tunnels" ;;
-    esac
     # The tunnels first, so no traffic reaches a stopping server, Bitcoin Core
     # last.
     for name in tunnels bitviewd bitcoind; do
@@ -370,11 +392,6 @@ case "${1:-}" in
         [ "$#" -eq 2 ] || usage
         script "$2" >/dev/null
         pid_of "$2"
-        ;;
-    stale)
-        [ "$#" -eq 2 ] || usage
-        script "$2" >/dev/null
-        stale "$2"
         ;;
     trim)
         [ "$#" -eq 2 ] || usage

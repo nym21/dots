@@ -185,32 +185,36 @@ workloads at boot.
 
 The workloads run in the Rex session `server`, one block each, under the Rex
 server, which reaches the external volume through its Full Disk Access (see
-[Rex](#rex)):
+[Rex](#rex)); the tunnels run in Bitview's:
 
 ```sh
 ship start                    # start what is not running, in order
 ship stop                     # stop all cleanly, tunnels first
-ship stop tunnels bitviewd    # stop some; start brings them back
+ship stop tunnels             # take the tunnels down; start brings them back
+ship stop bitviewd            # stop some (Bitview's tunnels first)
 ```
 
 | Block | Runs |
 | --- | --- |
 | `bitcoind` | `server/bitcoin.sh` |
-| `bitviewd` | `server/bitview.sh` |
-| `tunnels` | `server/tunnels.sh` |
+| `bitviewd` | `server/bitview.sh`, and beside it `server/tunnels.sh` |
 
 `start` starts Bitcoin Core, Bitview and the tunnels and returns: Bitview
-waits in its block for Core's RPC, and the tunnels in theirs until Bitview
-reaches the tip. It leaves a workload that already runs alone, and replaces the
-block a stopped one left with its last output. `stop` sends each workload TERM
+waits in its block for Core's RPC, and the tunnels until Bitview reaches the
+tip. It leaves a workload that already runs alone, and replaces the block a
+stopped one left with its last output. `stop` sends each workload's loop TERM
 and waits until it has shut down, which can take Bitcoin Core minutes; after 30
 it fails and leaves the mini as it is, to be looked at: the workload ends when
 it ends, and nothing starts it again but `ship start`, an update or a reboot.
-A workload is the child of its loop, `workloads.sh supervise NAME`, which holds
-a lock on `~/.config/dots/running/NAME.loop` while it lives and records there
-its pid and the child's; `workloads.sh pid NAME` is the one answer to whether
-it runs, for status, the tunnels and install alike, so a process of the same
-name started otherwise (a seat's own `bitviewd`) counts for nothing.
+Once sent, a stop runs to its end, even if the `ship stop` that sent it is
+interrupted: nothing is left half done. A workload is the child of its loop,
+`workloads.sh supervise NAME`, which holds a lock on
+`~/.config/dots/running/NAME.loop` while it lives and records there its pid
+and the child's, and Bitview's loop the tunnels' too; `workloads.sh pid NAME`
+is the one answer to whether it runs, for status, the tunnels and install
+alike, so a process of the same name started otherwise (a seat's own
+`bitviewd`) counts for nothing. `ship stop tunnels` keeps them down, Bitview
+serving nothing, until `ship start`.
 
 A workload that fails is not restarted, since a crash is to be looked at: its
 exit is logged in `~/Library/Logs/dots/crashes.log`, with the end of its output
@@ -308,37 +312,38 @@ tunnels have taken it, as their state shows: those named alone listed, even
 draining, the dropped ones having ended after their last requests, and each
 connected, or, while the mini waits for its servers, listed. A connection lost
 while the tokens come in leaves one missing, and nothing is written. The
-running `tunnels.sh`, woken by `set`, takes the token file at once, starting
+running `tunnels.sh`, sent HUP by `set`, takes the token file at once, starting
 the tunnels it gained and stopping those it dropped, the others staying
 connected, so the file is never a change waiting to happen. `tunnels.sh
-state`, which `fleet` and `ship status` read, says what
-the file names and each tunnel's state, as the running `tunnels.sh` records it
-in `~/.config/dots/running/tunnels` when asked (each second while something
-changes, each minute once steady): ready (connected, Bitview answering),
-lost, or draining.
+state`, which `fleet` and `ship status` read, says what the file names and,
+while the tunnels run, whether they serve or wait, and each tunnel's state, as
+found when asked from the `cloudflared` the running `tunnels.sh` records for
+it in `~/.config/dots/running/tunnels`: ready (connected, serving), lost, or
+draining.
 
-`tunnels.sh` starts this mini's tunnels, one `cloudflared` each, once Bitcoin
-Core and Bitview run, Bitview answers, and it has
-reached Bitcoin Core's tip (`blocks_behind` in `/api/server/sync`; a version
-without it counts as at the tip), so a restarting node gets no public traffic.
-A tunnel is never connected in front of a Bitview that does not answer.
-`ship stop` and `ship install` take the tunnels down before they stop Bitcoin
-Core or Bitview (`tunnels.sh down PID`), the tunnels' last requests done (a
-stop that ends before it stops the server gives them back), and a
-server's supervisor tells them the moment it ends, as in a crash or `kill -9`.
-Each second while serving, whatever else it waits for, `tunnels.sh` also
-checks, starting no process, that `bitcoind` and `bitviewd` are the processes
-the tunnels started with and that Bitview answers `/health` within a second,
-so a hung one takes them down within about two seconds. Each way, every tunnel
-goes down at once, and they come back only once the node serves again, as
-above. A stop takes along a tunnels workload running an older `tunnels.sh`,
-which may not take `down`. A `cloudflared` that exits starts again 10 seconds later, alone,
-the other tunnels serving on, and any running when `tunnels.sh` starts, left by
-one killed before it could stop them, are stopped first. `ship install` and
-`ship apply` restart Bitview when it changes version, the tunnels when they
-run an older `cloudflared` than the one installed or `tunnels.sh` as it was
-before it changed, and the whole node when
-Bitcoin Core runs an older binary than the one Homebrew installed, so its
+Bitview's loop (`workloads.sh supervise bitviewd`) runs `tunnels.sh` beside
+`bitviewd`, and `tunnels.sh` alone decides whether the mini takes traffic. It
+starts this mini's tunnels, one `cloudflared` each, once Bitcoin Core and
+Bitview run, Bitview answers `/health`, and it has reached Bitcoin Core's tip
+(`blocks_behind` in `/api/server/sync`; a version without it counts as at the
+tip), so a restarting node gets no public traffic. Each second while serving,
+it asks Bitview's `/health`: one left unanswered for a second, as when hung, or
+the end of `bitcoind`, takes every tunnel down at once, and they come back only
+once the node serves again, as above. A stop of Bitview (`ship stop`, `ship
+install`, a release, a reboot) is one TERM to its loop: the loop sends TERM to
+`tunnels.sh`, whose tunnels end after their last requests (`cloudflared`'s own
+drain), and only then to `bitviewd`. When `bitviewd` ends, as in a crash or
+`kill -9`, the loop takes the tunnels down within a second, and when the loop
+itself is gone, `tunnels.sh` does so on its own. `tunnels.sh` takes nothing
+from the loop but these signals and its pid, so a loop started with an older
+`workloads.sh` runs a newer `tunnels.sh` as it should. A `cloudflared` that
+exits starts again 10 seconds later, alone, the other tunnels serving on, and
+any running when `tunnels.sh` starts, left by one killed before it could stop
+them, are stopped first; `tunnels.sh` itself, if it exits unasked, starts
+again 10 seconds later. `ship install` and `ship apply` restart Bitview when
+it changes version, the tunnels when they run an older `cloudflared` than the
+one installed or `tunnels.sh` as it was before it changed, and the whole node
+when Bitcoin Core runs an older binary than the one Homebrew installed, so its
 upgrades take effect in `fleet`'s order, not at the next reboot. `ship apply
 --pending` says what it would restart, which `fleet` reads to take the mini's
 tunnels off it first.

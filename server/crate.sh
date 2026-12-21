@@ -14,7 +14,7 @@ MODE_FILE="$HOME/.config/dots/mode"
 # them when its supervisor started it, one file per crate. ship apply restarts
 # a workload whose record differs from the one it would write now, and fleet
 # reads them for what each server runs and in which mode. The tunnels keep
-# their state there too (tunnels.sh).
+# their record there too (tunnels.sh).
 RUNNING_DIR="$HOME/.config/dots/running"
 
 # Each workload's failing exits, one line each, and beside it the end of its
@@ -106,7 +106,7 @@ install_crate() {
 # install_binary FILE REV moves FILE, a bitviewd built elsewhere from commit
 # REV, into the place of the installed build, as a release does, with the
 # records a build of it here would have left. Bitview stops first, its
-# tunnels down before it, their requests finished (tunnels.sh down), then
+# tunnels down before it, their requests finished (workloads.sh), then
 # starts, and they come back once it answers.
 install_binary() {
     local file="$1" rev="$2" version build mode records

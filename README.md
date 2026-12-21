@@ -352,14 +352,6 @@ installs:
 A release that cannot serve beside the one before it is switched by hand that
 day; `fleet` has no such mode.
 
-(Temporary, with the shim in `tunnels.sh`: delete both once no mini has
-`~/.config/dots/running/tunnels.pid`.) `tunnels.sh` changed how it reports its
-tunnels in November 2026, so each mini's running one restarts into the new
-one, as `ship apply` does for any change of it. Until then, a mini on the old
-one counts as holding its tunnels while each of its `cloudflared` is
-connected, and `set` has it take a new token file with its own reload. A
-server restarts into the new one at its next update out of prod.
-
 Every connection to a server has keepalives, so one that goes away mid-step
 ends rather than waits, and one that stops answering while it readies is left
 out after an hour rather than holding the others' update. It stops if `ship
