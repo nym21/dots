@@ -408,8 +408,9 @@ exec /usr/bin/perl -e '
             exec { $run[0] } @run or die "one-cargo: $run[0]: $!\n";
         }
         while (waitpid($pid, 0) != $pid) { $!{EINTR} or die "one-cargo: waiting for $ARGV[0]: $!\n" }
+        my $status = $?;   # trim_detached waits on its own child, which resets $?
         trim_detached();
-        exit($? & 127 ? 128 + ($? & 127) : $? >> 8);
+        exit($status & 127 ? 128 + ($status & 127) : $status >> 8);
     }
     exec { $run[0] } @run or die "one-cargo: $run[0]: $!\n";
 ' "$sub" "$self" "$lock" "$real" "$@"
