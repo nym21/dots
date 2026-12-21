@@ -476,11 +476,16 @@ held_by_other() {
     by="$(holder "$1")"
     [ -n "$by" ] && [ "$by" != fleet-auto ]
 }
-# Of SERVER..., those another's lock holds (not fleet's, not a release's): left as they are.
+# Of SERVER..., those left as they are: one another's lock holds (not fleet's, not a release's), and in a release's fleet
+# serve ($served) one the release holds with its Bitview down, which it is about to install.
 left_alone() {
     local server
     for server; do
-        case "$(holder "$server")" in '' | fleet-auto | release-mjs-*) ;; *) echo "$server" ;; esac
+        case "$(holder "$server")" in
+            '' | fleet-auto) ;;
+            release-mjs-*) [ -z "$served" ] || up "$server" || echo "$server" ;;
+            *) echo "$server" ;;
+        esac
     done
 }
 # Who holds that lock, fleet-auto included; nothing when free or there is none.
