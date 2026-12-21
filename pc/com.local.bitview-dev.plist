@@ -14,5 +14,10 @@
     <integer>3600</integer>
     <key>RunAtLoad</key>
     <true/>
+    <!-- Without it launchd throttles the job, its builds included, while they
+         hold one of the cargo line's two slots: 12-21, a release build got 3 to
+         20% of a core and held the line for 38 minutes. -->
+    <key>ProcessType</key>
+    <string>Interactive</string>
 </dict>
 </plist>
