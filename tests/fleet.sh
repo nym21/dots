@@ -382,7 +382,6 @@ check "fleet role names those out next" eval \
 sim_hold m4-2
 check "a join puts back the one whose hold ended, not one held" eval 'sim_fleet join && sim_final "m4-1 m6-1 m4-2" P0 && sim_floors'
 sim_hold m4-2
-sim_hold m6-2
 sim_fleet tunnels > /dev/null
 sim_fleet leave m6-2 > /dev/null
 echo N9 > "$SIM/m/m6-2/installed"
@@ -411,6 +410,62 @@ mkdir -p "$SIM/home/Developer/brain/bin"
 printf '#!/bin/bash\n[ "$1" != status ] || printf "free\\nin line: seat\\n"\n' > "$SIM/home/Developer/brain/bin/m6-2-lock"
 chmod +x "$SIM/home/Developer/brain/bin/m6-2-lock"
 check "a server someone waits for stays out" eval 'sim_fleet join && ! grep -qx prod "$SIM/m/m6-2/applied"'
+
+# A holder that stopped Bitview (its clean step) leaves the server down when it lets go: the join starts it, then gains.
+sim_four P0
+sim_fleet leave m6-2 > /dev/null
+echo -1 > "$SIM/m/m6-2/down"
+check "a join starts the Bitview a free server's holder stopped" eval 'sim_fleet join && [ "$(cat "$SIM/m/m6-2/down")" -ge 0 ]'
+echo 0 > "$SIM/m/m6-2/down"
+check "and the next, once it serves, puts it back in prod" eval \
+    'sim_fleet join && sim_final "m4-1 m6-1 m4-2 m6-2" P0 && sim_floors'
+stopped_stays() {
+    sim_fleet join && [ "$(cat "$SIM/m/m6-2/down")" = -1 ]
+}
+sim_four P0
+sim_fleet leave m6-2 > /dev/null
+echo -1 > "$SIM/m/m6-2/down"
+sim_hold m6-2 bench
+check "a join starts nothing on a server another holds" stopped_stays
+printf '#!/bin/bash\n[ "$1" != status ] || printf "free\\nin line: seat\\n"\n' > "$SIM/home/Developer/brain/bin/m6-2-lock"
+check "nor on one someone waits for" stopped_stays
+rm "$SIM/home/Developer/brain/bin/m6-2-lock"
+echo > "$SIM/m/m6-2/job"
+check "nor on one with a job of fleet's running" stopped_stays
+echo 0 > "$SIM/m/m6-2/job"
+echo N9 > "$SIM/m/m6-2/running"
+check "nor on one at another commit" stopped_stays
+sim_four P0
+sim_fleet leave m6-2 > /dev/null
+echo -1 > "$SIM/m/m6-2/down"
+touch "$SIM/m/m6-2/crashed"
+check "nor on one whose workload crashed, which stays down to be looked at" stopped_stays
+
+# brain's server-lock, ending a hold, joins in the background: the caller's process group killed right after (a tool's
+# exit) must not end the join.
+sim_four P0
+sim_fleet leave m6-2 > /dev/null
+mkdir -p "$TMP/bin" "$TMP/locks"
+cp "${BRAIN:-$HOME/Developer/brain}/bin/server-lock" "$TMP/bin/m6-2-lock"
+printf '#!/bin/sh\n' > "$TMP/bin/lock"
+chmod +x "$TMP/bin/lock"
+release_then_kill() {
+    local pid
+    set -m
+    env PATH="$FAKES:$PATH" HOME="$SIM/home" LOCK="$TMP/bin/lock" LOCK_DIR="$TMP/locks" FLEET="$SIM/pc/fleet" \
+        "$TMP/bin/m6-2-lock" release seat > /dev/null 2>&1 &
+    pid=$!
+    wait "$pid"
+    kill -9 -- "-$pid" 2> /dev/null || :
+    set +m
+    # (The join runs on if it can: wait for it, a rerun is none of this row's.)
+    for _ in $(seq 150); do
+        [ ! -e "$dots_state/fleet.lock" ] && sim_final "m4-1 m6-1 m4-2 m6-2" P0 && return 0
+        /bin/sleep 0.2
+    done
+    return 1
+}
+check "a server's release, its caller's process group killed right after, still has the server join prod" release_then_kill
 sim_four P0
 sim_fleet leave m6-2 > /dev/null
 mkdir -p "$dots_state/fleet.lock"
@@ -436,7 +491,6 @@ check "one in prod stays, though held" eval 'sim_fleet serve m4-2 m6-2 && in_pro
 sim_hold m6-1 bench
 check "one out of prod that someone else holds is not given it: 75, nothing changed" eval 'status_is 75 sim_fleet serve m4-2 m6-1 && in_prod "m4-2@P1 m6-2@P1"'
 sim_hold m6-1
-sim_hold m6-2
 echo 9 > "$SIM/m/m6-1/down"
 check "and so is one that does not serve" eval '! sim_fleet serve m4-2 m6-1 && in_prod "m4-2@P1 m6-2@P1"'
 

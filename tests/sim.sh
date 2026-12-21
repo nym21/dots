@@ -6,6 +6,7 @@
 # A fake ssh answers for the minis from $SIM/m/NAME, and appends to $SIM/events, at each
 # change of the tunnels a serving mini runs, who serves each, at which version.
 # KILL_AT and KILL_WHEN stop the run's process group at a selected change.
+# A mini's down file counts the status checks before it serves; -1 is its workloads stopped (ship start recomputes).
 export SIM="$TMP/sim"
 EVENTS="$SIM/events"
 FAKES="$TMP/fakes"
@@ -111,8 +112,10 @@ case "$cmd" in
         ;;
     *"ship apply --pending") pending ;;
     *"ship status --check")
+        [ ! -e "$M/crashed" ] || exit 2
         d="$(get down)"
-        [ "$d" -gt 0 ] || exit 0
+        [ "$d" -ne 0 ] || exit 0
+        [ "$d" -gt 0 ] || exit 1
         echo $((d - 1)) > "$M/down"
         [ "$d" -eq 1 ] || exit 1
         changed "serving again"
@@ -136,6 +139,7 @@ case "$cmd" in
             *"ship stop && "*) restart ;;
         esac
         ;;
+    *"ship start") [ "$(get down)" -ge 0 ] || echo "${RECOMPUTE:-2}" > "$M/down" ;;
     *"job.sh stop") echo 124 > "$M/job" ;;
     *"job.sh status") get job ;;
     "cat ~/.config/dots/running/bitviewd") printf 'bitviewd v0.1.0 (https://x/mono?rev=%s#x):\n' "$(get running)" ;;

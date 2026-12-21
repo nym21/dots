@@ -514,11 +514,15 @@ look() {
     esac
 }
 
-# Whether SERVER serves prod's pin, at the tip, with no job of fleet's and no
-# hold on it, from the last probe: what prod asks of a server. One someone
-# waits for qualifies too, and assign gives it prod only to make the floor.
+# Whether SERVER runs prod's pin, with no job of fleet's and no hold on it,
+# from the last probe: what prod asks of a server, serving or not.
+free() {
+    at_pin "$1" "$(prod_pins)" && ! busy "$1" && ! held_by_other "$1"
+}
+# Whether it also serves, at the tip. One someone waits for qualifies too, and
+# assign gives it prod only to make the floor.
 qualifies() {
-    up "$1" && at_pin "$1" "$(prod_pins)" && ! busy "$1" && ! held_by_other "$1"
+    up "$1" && free "$1"
 }
 
 # Each server's role this run, into $work/conf as entries() reads it, from the
@@ -1577,8 +1581,27 @@ leave_prod() {
     for server in $leaving; do echo "$(utc) $server: out of prod"; done
 }
 
+# Start the workloads (ship start: only those not running) of every free server
+# that does not serve and nobody waits for, as a holder may have stopped
+# Bitview before letting go; one that crashed stays down to be looked at (status
+# 2), as health says. It serves some minutes on, and the next join, in the
+# hour, gains it: nothing here waits for it.
+start_free() {
+    local server code
+    for server in $(servers); do
+        if ! up "$server" && free "$server" && [ -z "$(waiting "$server")" ]; then
+            code=0
+            on "$server" "$SHIP status --check" 2>/dev/null || code=$?
+            [ "$code" -ne 2 ] || continue
+            echo "$(utc) $server: free and not serving: starting its workloads"
+            on "$server" "SHIP_WHY='fleet join' $SHIP start" || echo "$server: its workloads did not start." >&2
+        fi
+    done
+}
+
 # Put back in prod every server that may serve it (at prod's commit, at the
-# tip, free, no job of fleet's): a converge that only gains. Nobody leaves and
+# tip, free, no job of fleet's): a converge that only gains, after starting the
+# workloads of a free one that does not serve (start_free). Nobody leaves and
 # nothing flips (gain_only), as that is fleet tunnels' or a release's. One
 # someone waits for, who may have it now, stays out, as their grant takes it
 # out, unless prod's floor needs it (assign).
@@ -1589,6 +1612,7 @@ join_prod() {
     work="$(mktemp -d)"
     trap 'unhold; rm -rf "$work" "$LOCK"' EXIT
     roles
+    start_free
     gain_only=1
     converge
     announce_pages
