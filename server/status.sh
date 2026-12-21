@@ -34,7 +34,12 @@ for name in bitcoind bitviewd tunnels; do
     "$SERVER_DIR/workloads.sh" pid "$name" >/dev/null || status=$?
     case "$status" in
         0) workloads=$((workloads + 1)) ;;
-        2) down="$down $name" gone="$gone $name" ;;
+        2)
+            down="$down $name"
+            # (The tunnels start again after a crash: they stay down only
+            # with Bitview's loop, whose own crash says so.)
+            [ "$name" = tunnels ] || gone="$gone $name"
+            ;;
         *) down="$down $name" ;;
     esac
 done

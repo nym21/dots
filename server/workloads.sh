@@ -2,21 +2,9 @@
 
 set -euo pipefail
 
-# Start or stop Bitcoin Core, Bitview, and this mini's Cloudflare tunnels.
-# Bitcoin Core and Bitview each run in their own block of the Rex session
-# "server", under the Rex server, whose Full Disk Access reaches the external
-# volume and survives Rex updates; the tunnels run beside Bitview, in its loop
-# and its block, and serve only while it does (tunnels.sh). A stop of Bitview
-# takes its tunnels down first, their last requests done, and its end takes
-# them down at once. A workload that fails is logged, with the end of its
-# output, and stays down to be looked at. Meanwhile the tunnels are down, so
-# the other servers serve and the hourly fleet health says so (Cloudflare
-# alerts only on prod's tunnel, down and healthy again). Only the tunnels
-# start again, 10 seconds later, as each of their cloudflareds does on its
-# own. The workloads start again at boot, after rex.sh restarts the Rex
-# server, and on ship start. Each stop and start is logged in tunnels.log with
-# who asked and why, ship's caller (SHIP_WHY), and each exit no stop asked for
-# with its status.
+# Start or stop Bitcoin Core and Bitview, each in its own block of the Rex
+# session "server", Bitview's tunnels beside it, in its loop: server/README.md
+# (Workloads) says how they run, stop and fail.
 #
 #   workloads.sh start            start what is not running, in order
 #   workloads.sh stop [NAME...]   stop all, or the NAMEs, cleanly and in order;
@@ -45,13 +33,18 @@ rex() {
     command rex --autostart=false "$@"
 }
 
+# The script workload NAME runs, which its loop supervises.
 script() {
     case "$1" in
         bitcoind) echo bitcoin.sh ;;
         bitviewd) echo bitview.sh ;;
-        tunnels) echo tunnels.sh ;;
         *) usage ;;
     esac
+}
+
+# Fail unless NAME is one stop and pid know: a workload, or Bitview's tunnels.
+known() {
+    [ "$1" = tunnels ] || script "$1" >/dev/null
 }
 
 # Workload NAME is the child of its loop, which holds an exclusive flock on
@@ -160,14 +153,12 @@ trim() {
 }
 
 # Run workload $1 until it exits, logging a failing exit, and Bitview's
-# tunnels beside Bitview. TERM, which stop sends, or INT or HUP, ends the loop
-# once the workload has exited, whatever its status: Bitview's tunnels end
-# first, their last requests done, then it gets TERM. Its end takes them down
-# at once. Each start of Bitview records the mode and build it runs in
-# RUNNING_DIR. Meanwhile its window is kept small. The loop looks each second,
-# cut short by a stop. The lock is fd 9 (bash 3.2, the minis' own, has no
-# named fds), which no child keeps; a write that fails, as on a full disk,
-# ends nothing: the workload runs on, read as restarting.
+# tunnels beside Bitview (keep_tunnels, end_tunnels). TERM, INT or HUP ends
+# the loop once the workload has exited. Each start of Bitview records the
+# mode and build it runs in RUNNING_DIR. The loop looks each second, cut short
+# by a stop. The lock is fd 9 (bash 3.2, the minis' own, has no named fds),
+# which no child keeps; a write that fails, as on a full disk, ends nothing:
+# the workload runs on, read as restarting.
 supervise() {
     local name="$1" command pid='' status=0 stopping='' trimmer file tunnels='' tunnels_at=0
     command="$SERVER_DIR/$(script "$name")"
@@ -349,7 +340,7 @@ stop_one() {
 stop() {
     local names="${*:-bitviewd bitcoind}" name
     for name in $names; do
-        script "$name" >/dev/null
+        known "$name"
     done
     # The tunnels first, so no traffic reaches a stopping server, Bitcoin Core
     # last.
@@ -390,7 +381,7 @@ case "${1:-}" in
         ;;
     pid)
         [ "$#" -eq 2 ] || usage
-        script "$2" >/dev/null
+        known "$2"
         pid_of "$2"
         ;;
     trim)

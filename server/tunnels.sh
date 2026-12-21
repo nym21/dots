@@ -1,37 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# This mini's Cloudflare tunnels, those fleet gave it in server/.tokens, one
-# cloudflared each. Bitview's loop (workloads.sh) runs this script beside
-# bitviewd, and it alone decides whether this mini takes traffic: it starts
-# the tunnels once Bitcoin Core and Bitview run and Bitview answers /health
-# at Bitcoin Core's tip, and takes them all down at once when bitcoind ends or
-# Bitview leaves /health unanswered for a second, as when hung, looked at each
-# second; they serve again only through that start. The loop sends TERM
-# before it stops bitviewd and the moment bitviewd ends: the tunnels end
-# after their last requests (cloudflared's own drain), then this script. It
-# ends the same way when its loop is gone. TERM, HUP and its loop's pid are
-# all it takes from the loop, so a loop of any age runs any version of it.
-# HUP has it take the token file, as set asks: a tunnel gained starts, one
-# dropped ends after its last requests, and the others stay connected. A
-# cloudflared that exits starts again 10 seconds later, alone. It records
-# which cloudflared runs each tunnel, and appends each tunnel's change to
-# ~/Library/Logs/dots/tunnels.log, cut to its last 10,000 lines (about 500 KB)
-# as it starts: TIME MINI TUNNEL connected|lost, TUNNEL being * when it
-# starts, as what this mini held before is unknown then, dated by the record
-# the last run left, when it ended without stopping, as in a power loss. It
-# logs why the tunnels went down, and the workloads' stops and starts, who
-# asked and why (note).
+# This mini's Cloudflare tunnels, one cloudflared each, run by Bitview's loop
+# (workloads.sh) beside bitviewd: they serve only while Bitcoin Core runs and
+# Bitview answers /health at the tip. server/README.md (Cloudflare tunnels)
+# says how.
 #
 #   tunnels.sh set NAME...   take NAME..., their tokens on input as NAME TOKEN
-#                            lines, as this mini's tunnels, and return once the
-#                            running tunnels have taken them: they alone
-#                            listed, even draining, and ready, or, while they
-#                            wait for the servers, listed
-#   tunnels.sh state         the tunnels the token file names, then, while
-#                            they run, whether they serve or wait for the
-#                            servers, and each tunnel's state, as found now:
-#                            ready (connected, serving), lost, or draining
+#                            lines; returns once the running tunnels took them
+#   tunnels.sh state         the token file's tunnels and, while they run,
+#                            each one's state
 #   tunnels.sh note WORDS... log WORDS, as who stops or starts a workload and why
 
 SERVER_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -453,7 +431,7 @@ while [ -z "$stop" ]; do
                 wait "$pid" 2>/dev/null || status=$?
                 echo "Tunnel ${NAMES[$index]} exited with status $status; it starts again in 10 seconds." >&2
                 unset "PIDS[$index]" "PORTS[$index]"
-                EXITED[$index]=$SECONDS
+                EXITED[index]=$SECONDS
                 steady=''
             elif [ -n "${EXITED[$index]:-}" ] && [ $((SECONDS - EXITED[index])) -ge 10 ]; then
                 start_tunnel "$index"
