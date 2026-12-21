@@ -77,7 +77,7 @@ and sets it everywhere that holds it: the account, the login keychain, the
 - `server/`: headless setup, profile, Helix and difftastic, and the workloads.
 - `tests/`: stand-in tests of `fleet` and the scripts it runs on the servers,
   each run on this Mac alone with fakes for whatever it would change or reach:
-  `tests/run.sh` runs them all, in about 20 seconds, and fails when any check
+  `tests/run.sh` runs them all at once, in under two minutes, and fails when any check
   does. `tests/tunnels.sh` builds a stand-in `cloudflared`, so it needs Xcode's
   Command Line Tools.
 
