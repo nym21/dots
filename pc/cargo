@@ -154,6 +154,16 @@ case "$sub" in
 "" | metadata | tree | fmt | version | help | locate-project | pkgid | search | owner | login | logout | yank | read-manifest | verify-project | clean)
     exec "$real" "$@" ;;
 esac
+# `cargo check` and `cargo clippy` run on an M6 mini, from a linked worktree too: brain's minibuild.sh, which has a line
+# of its own and comes back here (ONE_CARGO_HERE) when no mini is free. They leave nothing this Mac needs, and from
+# 12-14 to 12-22 such jobs, 7 h of work, waited 119 h here behind builds. Inside a hold, for a landing, or with
+# compiler settings in the environment, they stay here.
+case "$sub" in check | clippy)
+    [ "$1" != "$sub" ] || [ -n "${ONE_CARGO_HELD:-}${ONE_CARGO_FIRST:-}${ONE_CARGO_HERE:-}" ] ||
+        env | grep -qE '^(RUST(FLAGS|C|C_WRAPPER|DOCFLAGS|UP_TOOLCHAIN)|CARGO_(ENCODED|PROFILE|BUILD|UNSTABLE)[A-Z_]*)=' ||
+        ONE_CARGO_HERE=1 exec "$HOME/Developer/brain/notes/mono/tools/minibuild.sh" "$@" ;;
+esac
+unset ONE_CARGO_HERE
 # (`package --no-verify` packs files and compiles nothing: the crate-size gate of a pages-only landing must not wait
 # in the build line, 12-19.)
 case "$sub $*" in package*--no-verify*) exec "$real" "$@" ;; esac
