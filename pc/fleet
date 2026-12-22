@@ -603,7 +603,7 @@ counted() {
     local tunnel="$1" server
     shift
     for server; do
-        ! in_state "$tunnel" ready | grep -qx "$server" || ! current "$server" "$tunnel" || echo "$server"
+        ! grep -qx "$server" <<< "$(in_state "$tunnel" ready)" || ! current "$server" "$tunnel" || echo "$server"
     done
 }
 
@@ -1638,7 +1638,7 @@ serve_prod() {
     for server; do
         case "$(holder "$server")" in
             '' | fleet-auto | release-mjs-*) ;;
-            *) holding "$tunnel" | grep -qx "$server" || { echo "$server is held, so $tunnel stays as it is." >&2; exit 75; } ;;
+            *) grep -qx "$server" <<< "$(holding "$tunnel")" || { echo "$server is held, so $tunnel stays as it is." >&2; exit 75; } ;;
         esac
         up "$server" || { echo "$server does not serve, so $tunnel stays as it is." >&2; exit 1; }
         served="$served $(serving_state "$work/live.$server" | sed -n 's/.*rev=\([^#]*\)#.*/\1/p')"
@@ -1701,7 +1701,7 @@ rotate() {
             gained=$((gained + 1))
             start="$SECONDS"
             until [ "$(minus "$(connectors "$id")" "$old" | wc -l)" -ge "$gained" ] &&
-                { probe; in_state "$tunnel" ready | grep -qx "$server"; }; do
+                { probe; grep -qx "$server" <<< "$(in_state "$tunnel" ready)"; }; do
                 if [ $((SECONDS - start)) -ge 120 ]; then
                     echo "$tunnel is not connected again on $server after 2 minutes; stopping here." >&2
                     exit 1
@@ -1970,7 +1970,7 @@ add() {
     echo "== fleet.conf"
     for server; do
         # shellcheck disable=SC2046
-        servers | grep -qx "$server" || set_servers $(servers) "$server"
+        grep -qx "$server" <<< "$(servers)" || set_servers $(servers) "$server"
     done
     grep '^servers ' "$CONF"
     echo "== Rex"
@@ -2190,7 +2190,7 @@ esac
 case "$command" in
     log | rotate | add) ;;
     *) for server; do
-        servers | grep -qx "$server" || { echo "$server is not in $CONF." >&2; exit 1; }
+        grep -qx "$server" <<< "$(servers)" || { echo "$server is not in $CONF." >&2; exit 1; }
     done ;;
 esac
 case "$command" in
