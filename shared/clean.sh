@@ -13,7 +13,6 @@ set -euo pipefail
 #   - on the workstation, every simulator runtime but the newest stable iOS,
 #     so no older iOS, tvOS, or watchOS; and Bun's download cache
 #   - on a server, the local-mode build directory once it runs another mode
-#   - crash logs over 90 days old
 
 DOTS_DIR="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
 ROLE="$(cat "$HOME/.config/dots/role")"
@@ -81,7 +80,6 @@ case "$ROLE" in
         if [ "$(built_mode)" != local ]; then
             rm -rf "$HOME/Library/Caches/dots/mono-target"
         fi
-        find "$(dirname "$CRASH_LOG")" -name '*-*.log' -mtime +90 -delete 2>/dev/null || true
         ;;
 esac
 
