@@ -64,7 +64,7 @@ check "stop after the job ended leaves its status" [ "$("$job" status)" = 4 ]
 "$job" stop
 "$job" stop
 check "stop twice changes nothing" [ "$("$job" status)" = 124 ]
-check "and the log says why" grep -q 'stopped by fleet' "$logs/fleet.log"
+check "and the log says why" grep -q 'stopped by its caller' "$logs/fleet.log"
 
 # A job ending as stop runs: its own status or 124, never gone, nothing left.
 bad=0
