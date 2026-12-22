@@ -5,9 +5,6 @@
 #                                              mini, out of this Mac's line; the rest here.
 # Inside a hold          Request arrives       Refuse one a mini builds: the hold would keep this Mac's line idle
 #                                              while it waits there (12-22: 28 min, 22 waiting behind it).
-# This Mac has room      Request arrives       Build it here at once: its line is free and its load under 40. (Not one
-#                                              that goes first: a mini has it in 5 min, the efficiency cores don't.)
-# No mini for 30 min     Request waits         Build it here instead.
 # Waiting or building    Its command ends      It stays in line and builds on, as a job of brain's work on this Mac;
 #                                              work stop ID ends it. (Not with ONE_CARGO_FIRST:
 #                                              the release path ends its own.)
@@ -57,7 +54,7 @@ mkdir -p "$locks" || fail "cannot create cache for $sha"
 if [ -z "$mode" ] && [ -z "${ONE_CARGO_HELD:-}" ]; then
     # (From one folder and by one name, so that every asker's is the same job.)
     [ -n "${WORK_JOB:-}${ONE_CARGO_FIRST:-}" ] || {
-        cd "$mono" && "$HOME/Developer/brain/bin/work" --here -- "$HOME/Developer/dots/pc/bitview-bin" "$sha" --bin "$bin" --profile "$profile" >&2 || exit $?
+        cd "$mono" && "$HOME/Developer/brain/bin/work" --here --files "$sha" -- "$HOME/Developer/dots/pc/bitview-bin" "$sha" --bin "$bin" --profile "$profile" >&2 || exit $?
         printf '%s/\n' "$dest"
         exit
     }
@@ -78,23 +75,13 @@ PUBLISH
 }
 
 minibuild=$HOME/Developer/brain/notes/mono/tools/minibuild.sh
-room() {
-    [ -z "${ONE_CARGO_FIRST:-}${MINIBUILD_FIRST:-}" ] && [ "$(sysctl -n vm.loadavg | sed 's/[^0-9]*\([0-9]*\).*/\1/')" -lt 40 ] &&
-        [ "$("$HOME/Developer/brain/bin/lock" status cargo)" = free ]
-}
 case "$mode:$profile:$bin" in
 :regtest:bitviewd) fail "a mini builds this one: call it outside cargo --one-cargo-hold (or before it), so the hold doesn't wait there" ;;
 --queue:regtest:bitviewd)
-    made=$(mktemp -d "$root/.mini.XXXXXX") || fail "cannot create staging for $sha"
-    trap 'rm -rf "$made"' 0
-    trap 'exit 1' HUP INT TERM
-    code=3
-    room || { code=0; (cd "$mono" && exec "$minibuild" --at "$sha" --to "$made") >&2 || code=$?; }
-    case $code in
-        0) stage=$made/$bin; publish; printf '%s/\n' "$dest"; exit ;;
-        3) rm -rf "$made"; trap - 0 HUP INT TERM ;;
-        *) fail "cargo build failed for $sha ($bin)" ;;
-    esac ;;
+    made=$root/.mini.$sha # (one folder a commit, so that a request made again is the same job)
+    mkdir -p "$made" || fail "cannot create staging for $sha"
+    (cd "$mono" && exec "$minibuild" --at "$sha" --to "$made") >&2 || fail "cargo build failed for $sha ($bin)"
+    stage=$made/$bin; publish; rm -rf "$made"; printf '%s/\n' "$dest"; exit ;;
 esac
 case "$mode" in
     ''|--queue) exec cargo --one-cargo-hold lockf -k "$locks/$sha.build" "$0" --build "$sha" --bin "$bin" --profile "$profile" ;;
