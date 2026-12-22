@@ -106,30 +106,21 @@ exit_text() {
     fi
 }
 
-# Log that workload $1 exited with status $2, and keep the end of its output,
-# in its block, or block $3.
+# Log that workload $1 exited with status $2, and keep the end of its output, in
+# its block, or block $3, for a week (trim deletes it): Bitview's holds lines
+# about requests, and its own log, kept as long, is not copied.
 crashed() {
-    local stamp own
+    local stamp
     stamp="$(date +%Y-%m-%dT%H:%M:%S)"
     mkdir -p "$(dirname "$CRASH_LOG")"
     echo "$stamp $1 exited with status $2" >> "$CRASH_LOG"
-    own="$(own_log "$1")"
     {
         rex capture -s "$SESSION" -b "${3:-$1}" 2>/dev/null | tail -n 200 || true
-        if [ -n "$own" ] && [ -f "$own" ]; then
-            echo "--- The end of $own:"
-            tail -n 200 "$own"
+        if [ "$1" = bitcoind ]; then
+            echo "--- The end of its debug.log:"
+            tail -n 200 /Volumes/External/bitcoin/debug.log || true
         fi
     } > "${CRASH_LOG%.log}-$1-$stamp.log"
-}
-
-# The log workload $1 writes itself rather than to its window, if any:
-# Bitview's of the day, or Bitcoin Core's debug.log.
-own_log() {
-    case "$1" in
-        bitviewd) find /Volumes/External/bitview/logs -name '????-??-??.txt' 2>/dev/null | sort | tail -1 ;;
-        bitcoind) echo /Volumes/External/bitcoin/debug.log ;;
-    esac
 }
 
 # Keep workload $1's window small, checked every ten minutes while its loop,
@@ -138,10 +129,12 @@ own_log() {
 # window's. The Rex app loads a window's whole scrollback, and Rex keeps no
 # limit of its own yet. A capture fails past a megabyte, and then all of it
 # goes. The workload keeps running. The clear runs in a subshell: called from
-# this process itself, it ends it.
+# this process itself, it ends it. Copies of crashed output go here too, once a
+# week old.
 trim() {
     local window
     while sleep 600 && kill -0 "$PPID" 2>/dev/null; do
+        find "${CRASH_LOG%/*}" -name 'crashes-*.log' -mtime +6 -delete 2>/dev/null || true
         if window="$(rex capture -s "$SESSION" -b "$1" --format=vt 2>/dev/null)"; then
             [ "${#window}" -gt 524288 ] || continue
             (rex block call -s "$SESSION" -b "$1" clear) </dev/null >/dev/null 2>&1 || continue

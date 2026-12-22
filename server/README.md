@@ -218,10 +218,10 @@ serving nothing, until `ship start`.
 
 A workload that fails is not restarted, since a crash is to be looked at: its
 exit is logged in `~/Library/Logs/dots/crashes.log`, with the end of its output
-beside it, and `ship status` shows the last week's. Bitcoin Core or Bitview
-then stays down, and with it this mini's tunnels, until
-`ship start`, a reboot, or an update starts it. Only the tunnels start again,
-10 seconds later, as `cloudflared` gives up during a long network outage.
+beside it for a week, and `ship status` shows the last week's. Bitcoin Core or
+Bitview then stays down, and with it this mini's tunnels, until `ship start`, a
+reboot, or an update starts it. Only the tunnels start again, 10 seconds later,
+as `cloudflared` gives up during a long network outage.
 
 Attach to the session from the Rex app to watch them, or run `ship status` for
 one line:
