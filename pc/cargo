@@ -6,7 +6,7 @@
 # So the lock's slot 2 is for the release path only: a build that asks with
 # ONE_CARGO_FIRST (a landing, the dev check, a release build) may take either
 # slot, at normal priority; every other build (a fix, a gate or seat check)
-# takes slot 1, one at a time, at nice 10, so the release path gets the cores
+# takes slot 1, one at a time, at background priority, so the owner and the release path get the cores
 # first when both run (the rule itself is in bin/lock: --first-from).
 # Linked ahead of rustup's proxy as /opt/homebrew/bin/cargo, first in every
 # shell's PATH.
@@ -157,8 +157,9 @@ esac
 # `cargo check` and `cargo clippy` run on an M6 mini, from a linked worktree too: brain's minibuild.sh, which has a line
 # of its own and comes back here (ONE_CARGO_HERE) when no mini is free. They leave nothing this Mac needs, and from
 # 12-14 to 12-22 such jobs, 7 h of work, waited 119 h here behind builds. Inside a hold, for a landing, or with
-# compiler settings in the environment, they stay here.
-case "$sub" in check | clippy)
+# compiler settings in the environment, they stay here. The generators (`bindgen`, `api`, `surface`) go too, and their
+# files come back: they were five of the eleven jobs waiting here at 11:33 on 12-22, the Mac at a load of 339.
+case "$sub" in check | clippy | bindgen | api | surface)
     [ "$1" != "$sub" ] || [ -n "${ONE_CARGO_HELD:-}${ONE_CARGO_FIRST:-}${ONE_CARGO_HERE:-}" ] ||
         env | grep -qE '^(RUST(FLAGS|C|C_WRAPPER|DOCFLAGS|UP_TOOLCHAIN)|CARGO_(ENCODED|PROFILE|BUILD|UNSTABLE)[A-Z_]*)=' ||
         ONE_CARGO_HERE=1 exec "$HOME/Developer/brain/notes/mono/tools/minibuild.sh" "$@" ;;
@@ -365,7 +366,9 @@ exec /usr/bin/perl -e '
     my $first = delete $ENV{ONE_CARGO_FIRST} ? 1 : 0;
     open2(my $held, my $hold_in, $lock, "hold", "cargo", "$sub (pid $$)", "-s", 2, "-w", 0, "--first-from", 2, $first ? ("--first") : ());   # dies itself on failure
     my ($slot) = (<$held> // "") =~ /\Aheld ([12])\n\z/ or die "one-cargo: lock hold ended without holding\n";
-    my @run = ($first ? () : ("nice", "-n", "10"), @ARGV);
+    # Background priority is the efficiency cores alone, half of them all; as many jobs, or the rest only queue there.
+    $ENV{CARGO_BUILD_JOBS} //= int(`sysctl -n hw.ncpu` / 2) unless $first;
+    my @run = ($first ? () : ("taskpolicy", "-b"), @ARGV);
     print STDERR "cargo slot $slot\n" if time - $queued > 1;
     trim_detached($target) unless $sub eq "hold";
     $ENV{ONE_CARGO_SLOT} = $slot;
