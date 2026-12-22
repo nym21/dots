@@ -2,7 +2,9 @@
 # State                  Event                 Result
 # Cached                 Request arrives       Return the cache path without a ticket.
 # Missing                Request arrives       Build, stage, and rename the binary into place: a regtest bitviewd on a
-#                                              mini, out of this Mac's line and inside a hold too; the rest here.
+#                                              mini, out of this Mac's line; the rest here.
+# Inside a hold          Request arrives       Refuse one a mini builds: the hold would keep this Mac's line idle
+#                                              while it waits there (12-22: 28 min, 22 waiting behind it).
 # No mini for 30 min     Request waits         Build it here instead.
 # Building elsewhere     Same request arrives  Wait for publication and recheck the cache.
 # Killed mid-build       Retry                 Restore the source tree and build again.
@@ -64,7 +66,9 @@ PUBLISH
 }
 
 minibuild=$HOME/Developer/brain/notes/mono/tools/minibuild.sh
-case "$mode:$profile:$bin" in :regtest:bitviewd | --queue:regtest:bitviewd)
+case "$mode:$profile:$bin" in
+:regtest:bitviewd) fail "a mini builds this one: call it outside cargo --one-cargo-hold (or before it), so the hold doesn't wait there" ;;
+--queue:regtest:bitviewd)
     made=$(mktemp -d "$root/.mini.XXXXXX") || fail "cannot create staging for $sha"
     trap 'rm -rf "$made"' 0
     trap 'exit 1' HUP INT TERM
