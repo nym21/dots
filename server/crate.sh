@@ -141,10 +141,11 @@ install_binary() {
 # here, then installs it as install_binary does. A release runs it only once it
 # has taken this mini out of prod, as a build beside a serving Bitview stalls
 # it. The build's folder goes before and after: a killed build leaves only it.
+# Clippy comes too: the seats' checks on a borrowed mini use the same toolchain.
 build_binary() {
     local rev="$1" profile="$2" toolchain="$3" dir="$HOME/Library/Caches/bitview-build/release"
     rm -rf "${dir:?}"
-    rustup toolchain install "$toolchain" --profile minimal
+    rustup toolchain install "$toolchain" --profile minimal --component clippy
     RUSTUP_TOOLCHAIN="$toolchain" cargo install --locked --git "$REPOSITORY" --rev "$rev" bitviewd --bin bitviewd \
         --profile "$profile" --root "$dir" --target-dir "$dir/target"
     install_binary "$dir/bin/bitviewd" "$rev"
