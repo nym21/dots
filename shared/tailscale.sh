@@ -6,7 +6,8 @@ set -euo pipefail
 # user, so root running it would let anything running as that user become
 # root. The login user is its operator, so `tailscale serve` needs no sudo.
 #
-#   tailscale.sh            set Tailscale up: Homebrew's, the daemon, its login
+#   tailscale.sh            set Tailscale up: Homebrew's, the daemon, its login,
+#                           short names
 #   tailscale.sh --check    whether the daemon runs Homebrew's current
 #                           tailscaled, as root's copy: status 0 when it does
 #   tailscale.sh --update   bring it there, restarting the daemon only when that
@@ -23,6 +24,7 @@ SERVICE="system/com.local.tailscaled"
 TAILSCALE="/opt/homebrew/opt/tailscale/bin/tailscale"
 TAILSCALED="/opt/homebrew/opt/tailscale/bin/tailscaled"
 COPY="/usr/local/libexec/tailscaled"
+RESOLVER="/etc/resolver/search.tailnet"
 
 mode=setup
 case "$#:${1:-}" in
@@ -69,6 +71,17 @@ plist() {
 </dict>
 </plist>
 PLIST
+}
+
+# The tailnet's search domain, for ssh m6-1 and other short names: since 1.106
+# tailscaled no longer writes it in /etc/resolver, but gives it to macOS a way
+# the router's own search domain hides. Under a name of ours, so tailscaled
+# leaves it alone.
+resolver() {
+    local domain
+    domain="$("$TAILSCALE" status --json | jq -er .MagicDNSSuffix)"
+    echo "# The tailnet's search domain, for its short names, from dots' shared/tailscale.sh."
+    echo "search $domain"
 }
 
 # Whether the daemon, from this plist, runs root's copy of Homebrew's
@@ -244,4 +257,9 @@ fi
 
 as_root rm -f "$COPY.previous"
 sudo "$TAILSCALE" up --operator="$(id -un)"
+tmp="$(mktemp)"
+resolver > "$tmp"
+as_root install -d -o root -g wheel -m 755 "$(dirname "$RESOLVER")"
+as_root install -o root -g wheel -m 644 "$tmp" "$RESOLVER"
+rm -f "$tmp"
 sudo "$TAILSCALE" status
