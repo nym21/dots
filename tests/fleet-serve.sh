@@ -69,17 +69,6 @@ sim_four P0
 sim_fleet leave m6-1 > /dev/null
 check "a leave of two, three serving: 75, neither leaves" eval \
     'status_is 75 sim_fleet leave m4-2 m6-2 && sim_final "m4-1 m4-2 m6-2" P0 && grep -q "below its floor of 2" "$SIM/out"'
-# A taker of several servers the lock says is not yet (it can't have them all) leaves its server serving prod.
-sim_four P0
-sim_fleet leave m6-2 > /dev/null
-mkdir -p "$SIM/home/Developer/brain/bin"
-printf '#!/bin/bash\n[ "$1" != status ] || printf "free\\nin line: release-1\\nnot yet: release-1 (waits for m4-2)\\n"\n' \
-    > "$SIM/home/Developer/brain/bin/m6-2-lock"
-chmod +x "$SIM/home/Developer/brain/bin/m6-2-lock"
-check "a server whose waiter is not yet: fleet join puts it back in prod" eval \
-    'sim_fleet join && grep -qx prod "$SIM/m/m6-2/applied"'
-rm "$SIM/home/Developer/brain/bin/m6-2-lock"
-
 # An M6 is lent before an M4, even one already out of prod.
 sim_four P0
 sim_fleet leave m4-2 > /dev/null

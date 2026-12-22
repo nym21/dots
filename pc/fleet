@@ -492,15 +492,10 @@ left_alone() {
 holder() {
     [ ! -x "$LOCKS/$1-lock" ] || "$LOCKS/$1-lock" status | awk 'NR == 1 && $1 == "held:" { print $2 }'
 }
-# Who waits in that lock's line but fleet (fleet-auto), a name a
-# line, up to the first the lock says is not yet granted (a taker of several
-# servers that can't have them all yet): the server serves prod meanwhile, and
-# that taker's grant takes it out. With all, every one.
+# Who waits in that lock's line but fleet (fleet-auto), a name a line.
 waiting() {
-    [ ! -x "$LOCKS/$1-lock" ] || "$LOCKS/$1-lock" status | awk -v all="${2:-}" '
-        $1 == "in" && $2 == "line:" { for (i = 3; i <= NF; i++) line[++n] = $i }
-        $1 == "not" && $2 == "yet:" && all == "" { blocked[$3] }
-        END { for (i = 1; i <= n && !(line[i] in blocked); i++) if (line[i] != "fleet-auto") print line[i] }'
+    [ ! -x "$LOCKS/$1-lock" ] || "$LOCKS/$1-lock" status |
+        awk '$1 == "in" && $2 == "line:" { for (i = 3; i <= NF; i++) if ($i != "fleet-auto") print $i }'
 }
 
 # What SERVER does now: serving; catching up, its tunnels serving, Bitview
@@ -1557,7 +1552,7 @@ retunnel() {
 # status 75, nothing changed, so the grant waiting on it asks again; 3 while
 # another fleet run holds the lock. Read under it, even when all are out: a
 # join running now may be putting one back. brain's SERVER-lock runs
-# this at its gate, just before a grant, for the taker's whole set.
+# this at its gate, just before a grant.
 leave_prod() {
     local server shared tunnel leaving=''
     lock
@@ -2215,7 +2210,7 @@ borrow() {
         elif ! up "$server"; then why="does not serve"
         elif busy "$server"; then why="a job of fleet's runs there"
         elif [ -n "$(holder "$server")" ]; then why="held by $(holder "$server")"
-        elif [ -n "$(waiting "$server" all)" ]; then why="waited for by $(waiting "$server" all | xargs)"
+        elif [ -n "$(waiting "$server")" ]; then why="waited for by $(waiting "$server" | xargs)"
         fi
         in=0
         for tunnel in $(minus "$(tokens "$server")" "$server"); do
