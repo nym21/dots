@@ -1,7 +1,9 @@
 #!/bin/sh
 # State                  Event                 Result
 # Cached                 Request arrives       Return the cache path without a ticket.
-# Missing                Request arrives       Build, stage, and rename the binary into place.
+# Missing                Request arrives       Build, stage, and rename the binary into place: a regtest bitviewd on a
+#                                              mini, out of this Mac's line and inside a hold too; the rest here.
+# No mini for 10 min     Request waits         Build it here instead.
 # Building elsewhere     Same request arrives  Wait for publication and recheck the cache.
 # Killed mid-build       Retry                 Restore the source tree and build again.
 # Killed mid-copy        Retry                 Discard the staged copy and build again.
@@ -35,6 +37,7 @@ root=$HOME/Library/Caches/bitview-bins
 dest=$root/$sha-$profile
 file=$dest/$bin
 if [ -f "$file" ] && [ -x "$file" ] && [ -f "$file.sha256" ]; then
+    touch "$dest" # publish keeps what was asked for in the last day
     printf '%s/\n' "$dest"
     exit
 fi
@@ -46,6 +49,33 @@ mkdir -p "$locks" || fail "cannot create cache for $sha"
 if [ -z "$mode" ] && [ -z "${ONE_CARGO_HELD:-}" ]; then
     exec lockf -k "$locks/$sha.request" "$0" --queue "$sha" --bin "$bin" --profile "$profile"
 fi
+# Record $stage's checksum and publish it, under one short lock. The binary's last rename makes the checksum and binary
+# visible as a complete entry. Entries nobody asked for in a day go (five were kept until 12-22, too few for the seats).
+publish() {
+    digest=$(shasum -a 256 "$stage") && printf '%s  %s\n' "${digest%% *}" "$bin" >"$stage.sha256" ||
+        fail "cannot record checksum of $bin for $sha"
+    lockf -k "$locks/publish" sh -s "$root" "$dest" "$file" "$stage" <<'PUBLISH' || fail "cannot publish $bin for $sha"
+root=$1 dest=$2 file=$3 stage=$4
+[ ! -d "$file" ] && [ ! -d "$file.sha256" ] && mkdir -p "$dest" && rm -f "$file" &&
+    mv -f "$stage.sha256" "$file.sha256" && mv -f "$stage" "$file" && touch "$dest" || exit 1
+find "$root" -mindepth 1 -maxdepth 1 -type d -name '[0-9a-f]*-*' -mtime +0 -exec rm -rf {} + ||
+    printf 'bitview-bin: cannot prune %s\n' "$root" >&2
+PUBLISH
+}
+
+minibuild=$HOME/Developer/brain/notes/mono/tools/minibuild.sh
+case "$mode:$profile:$bin" in :regtest:bitviewd | --queue:regtest:bitviewd)
+    made=$(mktemp -d "$root/.mini.XXXXXX") || fail "cannot create staging for $sha"
+    trap 'rm -rf "$made"' 0
+    trap 'exit 1' HUP INT TERM
+    code=0
+    (cd "$mono" && exec "$minibuild" --at "$sha" --to "$made") >&2 || code=$?
+    case $code in
+        0) stage=$made/$bin; publish; printf '%s/\n' "$dest"; exit ;;
+        3) rm -rf "$made"; trap - 0 HUP INT TERM ;;
+        *) fail "cargo build failed for $sha ($bin)" ;;
+    esac ;;
+esac
 case "$mode" in
     ''|--queue) exec cargo --one-cargo-hold lockf -k "$locks/$sha.build" "$0" --build "$sha" --bin "$bin" --profile "$profile" ;;
 esac
@@ -79,30 +109,5 @@ CARGO_TARGET_DIR="$target" cargo build --locked --profile "$profile" --bin "$bin
 artifact=$target/$profile/$bin
 [ -f "$artifact" ] && [ -x "$artifact" ] && cp -p "$artifact" "$stage" ||
     fail "cannot stage $bin for $sha"
-digest=$(shasum -a 256 "$stage") && printf '%s  %s\n' "${digest%% *}" "$bin" >"$stage.sha256" ||
-    fail "cannot record checksum of $bin for $sha"
-
-# Both slots publish under one short lock. The binary's last rename makes
-# the checksum and binary visible as a complete entry.
-lockf -k "$locks/publish" sh -s "$root" "$dest" "$file" "$stage" <<'PUBLISH' || fail "cannot publish $bin for $sha"
-root=$1 dest=$2 file=$3 stage=$4
-[ ! -d "$file" ] && [ ! -d "$file.sha256" ] && mkdir -p "$dest" && rm -f "$file" &&
-    mv -f "$stage.sha256" "$file.sha256" && mv -f "$stage" "$file" || exit 1
-prune() {
-    cd "$root" || return 1
-    entries=$(ls -1dt -- */) || return 1
-    kept=0
-    while IFS= read -r entry; do
-        # (*-dev: builds of the dev profile this no longer makes, aged out with the rest.)
-        case "$entry" in *-regtest/|*-release/|*-dev/) ;; *) continue ;; esac
-        entry_sha=${entry%-*/}
-        case "$entry_sha" in ''|*[!0-9a-f]*) continue ;; esac
-        kept=$((kept + 1))
-        [ "$kept" -le 5 ] || rm -rf -- "$entry" || return 1
-    done <<EOF
-$entries
-EOF
-}
-prune || printf 'bitview-bin: cannot prune %s\n' "$root" >&2
-PUBLISH
+publish
 printf '%s/\n' "$dest"
