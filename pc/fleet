@@ -12,15 +12,15 @@ set -euo pipefail
 #
 #   fleet init [SERVER...]     what fleet needs from you, once: the tailnet's and
 #                              Cloudflare's logins, each server's own tunnel, its
-#                              password, and the Rex app's forwards
+#                              password, and its Rex host
 #   fleet add SERVER...        bring SERVER... into the fleet: what fleet needs
 #                              for it (fleet init SERVER...), then its
-#                              fleet.conf line, then its Rex forward (trex); it
+#                              fleet.conf line, then its Rex host (trex); it
 #                              then joins prod like any server
 #   fleet remove SERVER...     take SERVER... out of the fleet: its fleet tunnels
 #                              first (fleet leave, so 75 when prod would fall
 #                              below its floor), then its fleet.conf line, then
-#                              its Rex forward; it keeps its own tunnel, and its
+#                              its Rex host; it keeps its own tunnel, and its
 #                              hold follows fleet.conf (brain's server-lock)
 #   fleet status [SERVER...]   one line per server, its role, and what differs from fleet.conf
 #   fleet role [SERVER]        each server's role now and its site, or SERVER's role:
@@ -1931,7 +1931,7 @@ tunnels() {
 # What fleet needs from you, once, for this Mac or after adding a server to
 # fleet.conf, each part only where it is missing, so a rerun changes nothing:
 # the tailnet's login, Cloudflare's, each SERVER's own tunnel, or all of
-# theirs, mini's password on each, and the Rex app's forwards to them.
+# theirs, mini's password on each, and the Rex app's hosts for them.
 init() {
     if [ ! -t 0 ]; then
         echo "fleet init may ask you to log in, and for passwords; run it in a terminal." >&2
@@ -1956,7 +1956,7 @@ init() {
 
 # Bring SERVER..., each set up as a server (server/README.md) and on the
 # tailnet under its name, into the fleet: what fleet needs for them (init),
-# then their fleet.conf line, then their Rex forwards. Each then joins prod
+# then their fleet.conf line, then their Rex hosts. Each then joins prod
 # like any server, once it runs prod's commit (a release installs it there). A
 # rerun does only what is missing.
 add() {
@@ -1980,7 +1980,7 @@ add() {
 # Take SERVER... out of the fleet: their fleet tunnels first, all or none
 # (fleet leave: 75, nothing changed, when prod would fall below its floor),
 # then, under the same lock, so no join puts them back between, their
-# fleet.conf line, then their Rex forwards. Each keeps its own tunnel, which
+# fleet.conf line, then their Rex hosts. Each keeps its own tunnel, which
 # reaches it alone; its hold follows fleet.conf (brain's server-lock).
 remove() {
     leave_prod "$@"

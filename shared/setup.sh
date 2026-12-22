@@ -127,7 +127,7 @@ update_cargo_hawk() {
 # What only you can do on the workstation, one line each, while it is missing:
 # setup ends with it, and ship status shows it.
 missing_steps() {
-    local hosts server last missing='' tunnel='' password='' forward=''
+    local hosts server last missing='' tunnel='' password='' host=''
     # Each output read whole, as grep -q leaving early, or ssh -T failing even
     # when it logs in, would fail a pipeline.
     [ -e /etc/wireguard/mullvad-tx.conf ] ||
@@ -158,11 +158,11 @@ missing_steps() {
         awk -v name="$server" '$1 == name { found = 1 } END { exit !found }' "$SHARED_DIR/../pc/.tunnels" 2>/dev/null ||
             tunnel=1
         security find-generic-password -s "dots fleet $server" >/dev/null 2>&1 || password=1
-        grep -qx "$server" <<< "$hosts" || forward=1
+        grep -qx "$server" <<< "$hosts" || host=1
     done
     [ -z "$tunnel" ] || missing="$missing, a server's own tunnel"
     [ -z "$password" ] || missing="$missing, a server's password"
-    [ -z "$forward" ] || missing="$missing, the Rex app's forward to a server"
+    [ -z "$host" ] || missing="$missing, a server as a host of the Rex app"
     [ -z "$missing" ] || echo "Run fleet init; missing: ${missing#, }."
     last="$(cat "$FLEET_HEALTH_STAMP" 2>/dev/null || date +%s)"
     if [ $(($(date +%s) - last)) -gt $((3 * 86400)) ]; then

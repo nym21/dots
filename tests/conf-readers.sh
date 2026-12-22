@@ -1,44 +1,33 @@
 #!/usr/bin/env bash
 # The readers of pc/fleet.conf's server list besides fleet itself: pc/trex,
-# which keeps a Rex forward to each server, and setup's missing_steps, which
+# which makes each server a Rex host, and setup's missing_steps, which
 # says what fleet init still lacks. Both on the step-2 fleet.conf (a servers
-# line, then floor and role), with launchctl, ssh, nc, rex and the keychain
-# faked, and HOME in the scratch directory.
+# line, then floor and role), with ssh, rex and the keychain faked.
 # shellcheck disable=SC2034,SC2329 # read by the code under test, and stand-ins
 source "$(dirname "$0")/lib.sh"
 servers="$(awk '$1 == "servers" { $1 = ""; print }' "$REPO/pc/fleet.conf" | xargs)"
 
-# pc/trex: a copy beside the real fleet.conf, each server's forward running
-# with settings of its own and one to a server gone from fleet.conf.
-mkdir -p "$TMP/pc" "$TMP/bin" "$TMP/home/Library/LaunchAgents" "$TMP/home/Library/Application Support/trex"
+# pc/trex: a copy beside the real fleet.conf, on a Rex home with one server at
+# an old endpoint, one gone from fleet.conf and a host of the user's.
+mkdir -p "$TMP/pc" "$TMP/bin"
 cp "$REPO/pc/trex" "$REPO/pc/fleet.conf" "$TMP/pc/"
-port=7401
-for server in $servers gone-1; do
-    echo "<plist>old $server</plist>" > "$TMP/home/Library/LaunchAgents/com.local.trex.$server.plist"
-    echo "$server $port" >> "$TMP/home/Library/Application Support/trex/ports"
-    port=$((port + 1))
-done
-# (launchctl bootstrap brings a forward's port up, which nc then finds.)
-cat > "$TMP/bin/launchctl" << EOF
+cat > "$TMP/bin/rex" << EOF
 #!/bin/bash
-case "\$1" in
-    bootout) echo "\$2" >> "$TMP/booted-out" ;;
-    bootstrap) port="\$(sed -n 's/.*127\.0\.0\.1:\([0-9]*\):.*/\1/p' "\$3" | head -n 1)"; touch "$TMP/up.\$port" ;;
-    print) exit 1 ;;
-esac
+[ "\$1 \$2" = "hosts list" ] || { echo "\$*" >> "$TMP/rex.calls"; exit; }
+echo '{"hosts":[{"host":{"label":"${servers%% *}","endpoints":["http://127.0.0.1:7401"]}},
+    {"host":{"label":"gone-1","endpoints":["ssh://mini@gone-1"]}},{"host":{"label":"mine","endpoints":["ssh://me@mine"]}}]}'
 EOF
-printf '#!/bin/bash\nfor a; do :; done\n[ -e "%s/up.$a" ]\n' "$TMP" > "$TMP/bin/nc"
-printf '#!/bin/bash\nexit 0\n' > "$TMP/bin/ssh"
-printf '#!/bin/bash\n[ "$1 $2" != "hosts list" ] || echo "{\\"hosts\\":[]}"\n' > "$TMP/bin/rex"
-printf '#!/bin/bash\n' > "$TMP/bin/sleep"
-chmod +x "$TMP/bin/"*
-HOME="$TMP/home" PATH="$TMP/bin:$PATH" sh "$TMP/pc/trex" > "$TMP/trex.out" 2>&1
-check "trex keeps a forward to each server of fleet.conf's servers line, and stops only the one to a server gone" eval \
-    'grep -qx "gone-1: stopped" "$TMP/trex.out" && ! grep -q "^m[46]-[12]: stopped" "$TMP/trex.out" &&
-     for s in $servers; do [ -e "$TMP/home/Library/LaunchAgents/com.local.trex.$s.plist" ] || exit 1; done'
+chmod +x "$TMP/bin/rex"
+PATH="$TMP/bin:$PATH" sh "$TMP/pc/trex" > /dev/null 2>&1
+for s in $servers; do
+    if [ "$s" = "${servers%% *}" ]; then echo "hosts edit $s --endpoint ssh://mini@$s"; else echo "hosts add $s ssh://mini@$s --icon macmini"; fi
+done > "$TMP/rex.expected"
+echo "hosts remove gone-1" >> "$TMP/rex.expected"
+check "trex makes each server of fleet.conf's servers line a Rex host over SSH, and removes only the one gone" \
+    cmp "$TMP/rex.calls" "$TMP/rex.expected"
 
 # missing_steps: every server has its own tunnel, its password and its Rex
-# forward, so it asks nothing of fleet init.
+# host, so it asks nothing of fleet init.
 eval "$(sed -n '/^missing_steps() {/,/^}/p' "$REPO/shared/setup.sh")"
 SHARED_DIR="$TMP/shared"
 mkdir -p "$SHARED_DIR"

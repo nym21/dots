@@ -210,7 +210,7 @@ does for it, then writes its line, then runs `trex`; it then joins prod like
 any server, once it runs prod's commit. `fleet remove SERVER...` takes it out
 of prod's tunnels first (`fleet leave`: 75, nothing changed, when prod would
 fall below its floor), then, under the same lock, drops its line, then runs
-`trex`, which stops its forward; it keeps its own tunnel, and its hold follows
+`trex`, which drops its Rex host; it keeps its own tunnel, and its hold follows
 `fleet.conf` (brain's `server-lock`).
 
 ### Tunnels
@@ -302,7 +302,7 @@ In a terminal, in turn:
    hostname the only DNS name pointing at it, and saves its token, each only
    where that differs.
 4. `mini`'s password on each server (see [Passwords](#passwords)).
-5. The Rex app's forwards to the servers, with `trex`.
+5. The servers as hosts of the Rex app, with `trex`.
 
 `ship status` says to run it, and which part is missing.
 
@@ -442,21 +442,8 @@ servers' Tailscale names work everywhere: `ssh mini@m6-2`,
 Tailscale SSH stays off: the servers take OpenSSH logins with your key alone.
 
 PC setup also makes `trex` available on your PATH, and `rex`, the Rex app's
-command-line tool, which the app keeps inside its bundle. Keep every server's
-Rex reachable from the Rex app with `trex`, which also makes each server a host
-of your Rex home, named after it, so the Rex app lists it and `rex -S SERVER`
-reaches it:
-
-```sh
-trex         # forward every server in pc/fleet.conf
-trex --stop  # stop them all until the next trex
-```
-
-The servers are those in `pc/fleet.conf`, by their Tailscale names. `trex`
-checks a new one once and skips it unless it accepts your SSH key as `mini` and
-runs a Rex server. Each server keeps the port it was first given, in
-`~/Library/Application Support/trex/ports`, so its host stays valid; `fleet init`,
-`fleet add` and `fleet remove` run `trex`. Each forward runs `ssh` as a
-LaunchAgent that starts at login and reconnects on its own. The Rex app only
-accepts http(s) hosts and Rex has no login on them, so any process on this Mac
-can use the ports to act as the servers' users.
+command-line tool, which the app keeps inside its bundle. `trex` makes each
+server in `pc/fleet.conf`, and no other, a host of your Rex home under its
+name, which Rex reaches over SSH as `mini` with your key: the Rex app lists it
+on every device, and `rex -S SERVER` reaches it. `fleet init`, `fleet add` and
+`fleet remove` run it.
