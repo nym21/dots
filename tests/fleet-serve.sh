@@ -80,6 +80,10 @@ check "a server whose waiter is not yet: fleet join puts it back in prod" eval \
     'sim_fleet join && grep -qx prod "$SIM/m/m6-2/applied"'
 rm "$SIM/home/Developer/brain/bin/m6-2-lock"
 
+# An M6 is lent before an M4, even one already out of prod.
+sim_four P0
+sim_fleet leave m4-2 > /dev/null
+check "borrow names an M6, with an M4 out of prod" eval 'sim_fleet borrow && grep -qx "m6-[12]" "$SIM/out"'
 # With a server dead, two out would leave prod on one, under its floor.
 sim_four P0
 touch "$SIM/m/m6-1/unreachable"
