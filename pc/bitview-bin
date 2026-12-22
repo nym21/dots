@@ -8,6 +8,10 @@
 # This Mac has room      Request arrives       Build it here at once: its line is free and its load under 40. (Not one
 #                                              that goes first: a mini has it in 5 min, the efficiency cores don't.)
 # No mini for 30 min     Request waits         Build it here instead.
+# Waiting or building    Its command ends      It stays in line and builds on, as a job of brain's work on this Mac;
+#                                              work stop ID ends it. (Not with ONE_CARGO_FIRST:
+#                                              the release path ends its own.)
+#                        This Mac restarts     work starts it again, in its old place.
 # Building elsewhere     Same request arrives  Wait for publication and recheck the cache.
 # Killed mid-build       Retry                 Restore the source tree and build again.
 # Killed mid-copy        Retry                 Discard the staged copy and build again.
@@ -51,6 +55,12 @@ mkdir -p "$locks" || fail "cannot create cache for $sha"
 # Coalesce top-level requests for this SHA before queueing. A nested request
 # can already own the Cargo slot the queued request is waiting for.
 if [ -z "$mode" ] && [ -z "${ONE_CARGO_HELD:-}" ]; then
+    # (From one folder and by one name, so that every asker's is the same job.)
+    [ -n "${WORK_JOB:-}${ONE_CARGO_FIRST:-}" ] || {
+        cd "$mono" && "$HOME/Developer/brain/bin/work" --here -- "$HOME/Developer/dots/pc/bitview-bin" "$sha" --bin "$bin" --profile "$profile" >&2 || exit $?
+        printf '%s/\n' "$dest"
+        exit
+    }
     exec lockf -k "$locks/$sha.request" "$0" --queue "$sha" --bin "$bin" --profile "$profile"
 fi
 # Record $stage's checksum and publish it, under one short lock. The binary's last rename makes the checksum and binary

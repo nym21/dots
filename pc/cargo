@@ -364,7 +364,8 @@ exec /usr/bin/perl -e '
     # the line, either slot, normal priority (see the header). It is dropped here, so nothing this hold starts, the
     # detached check of a landing included, inherits it.
     my $first = delete $ENV{ONE_CARGO_FIRST} ? 1 : 0;
-    open2(my $held, my $hold_in, $lock, "hold", "cargo", "$sub (pid $$)", "-s", 2, "-w", 0, "--first-from", 2, $first ? ("--first") : ());   # dies itself on failure
+    open2(my $held, my $hold_in, $lock, "hold", "cargo", "$sub (pid $$)", "-s", 2, "-w", 0, "--first-from", 2, $first ? ("--first") : (),
+        $ENV{WORK_ASKED} ? ("--asked", $ENV{WORK_ASKED}) : ());   # dies itself on failure
     my ($slot) = (<$held> // "") =~ /\Aheld ([12])\n\z/ or die "one-cargo: lock hold ended without holding\n";
     # Background priority is the efficiency cores alone, half of them all; as many jobs, or the rest only queue there.
     $ENV{CARGO_BUILD_JOBS} //= int(`sysctl -n hw.ncpu` / 2) unless $first;
