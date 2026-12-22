@@ -99,7 +99,6 @@ fleet init     # On the workstation: what fleet needs from you, once: logins, tu
 fleet add m6-1 # On the workstation: bring a server into the fleet; fleet remove takes one out.
 fleet status   # On the workstation: one line per server, its role, and what is due.
 fleet role     # On the workstation: which servers serve prod and which next, and each one's site (its home network).
-fleet borrow   # On the workstation: the server to lend for heavy work now, never prod's last at its site; run it under its lock.
 fleet update   # On the workstation: update the systems of the servers out of prod; prod moves to those on its commit.
 fleet leave    # On the workstation: take a server out of prod, while two stay and every site keeps one; a take of its lock runs it.
 fleet join     # On the workstation: put back in prod every server that may serve it; health runs it hourly.
@@ -267,13 +266,12 @@ span below its floor.
 
 ### Holds
 
-Timed work on a server, a benchmark or a profile, holds its lock in brain,
-`~/Developer/brain/bin/SERVER-lock`, or `next-m4-lock` and `next-m6-lock`,
-which take the last server of that CPU out of prod, else the last of that
-CPU. A server leaves prod only when its lock grants it: the lock's gate runs
-`fleet leave` at the front of the line, for every server the taker takes
-together (`LOCK_SET`, all or none), and while prod needs one for its floor
-the grant waits, its place kept; until then the server serves prod. Every `fleet` command that changes a server (`update`,
+Work on a server, a build or a benchmark, is a job of brain's `work`, which
+holds an M6 through its lock, `~/Developer/brain/bin/SERVER-lock`, while it
+has jobs for it. A server leaves prod only when its lock grants it: the
+lock's gate runs `fleet leave` at the front of the line, and while prod needs
+the server for its floor the grant waits, its place kept; until then the
+server serves prod. Every `fleet` command that changes a server (`update`,
 `restart`, `reboot`, `shutdown`, `tunnels`) takes its lock, as `fleet-auto`,
 before it updates it, restarts it or gives it prod, and keeps it until the run
 ends, or until a server it restarted serves again, so no timed work starts on
