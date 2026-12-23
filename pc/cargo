@@ -171,10 +171,11 @@ case "$sub" in b | build | c | check | clippy | r | run | t | test | bench | d |
 if [ -z "${ONE_CARGO_HELD:-}${ONE_CARGO_FIRST:-}" ] && { [ -n "${CLAUDECODE:-}${WORK_JOB:-}" ] || [ ! -t 2 ]; }; then
     cat >&2 <<'SAY'
 one-cargo: nothing compiles on this Mac, it is the owner's. The M6 minis build:
-  a bitviewd of a mono commit      ~/Developer/dots/pc/bitview-bin SHA [--profile release]
+  a bitviewd of a mono commit      ~/Developer/dots/pc/bitview-bin SHA
   check, clippy, test, bindgen     ~/Developer/brain/notes/mono/tools/minibuild.sh clippy --workspace ... (your checkout as it is)
-  an example, a bench, a binary    minibuild.sh --get release/examples/NAME --to DIR build --release -p CRATE --example NAME
-  anything else, any project       ~/Developer/brain/bin/work --heavy --limit 60 --get target/release/NAME -- cargo build --release
+  an example, a bench, a binary    minibuild.sh --get debug/examples/NAME --to DIR build -p CRATE --example NAME
+  anything else, any project       ~/Developer/brain/bin/work --heavy --limit 60 --get target/debug/NAME -- cargo build
+Release mode is only for measuring speed and for the release: RELEASE_FOR='what it measures' before the command.
 SAY
     exit 1
 fi ;;

@@ -18,7 +18,8 @@ ref=$1
 shift
 case "$ref" in ''|*[!0-9a-fA-F]*) usage ;; esac
 bin=bitviewd
-# regtest for checks and debug builds (dev's settings, Cargo.toml); release for a binary that indexes mainnet.
+# regtest for checks and debug builds (dev's settings, Cargo.toml); release to measure speed, with RELEASE_FOR='what it measures' before the
+# command (minibuild.sh refuses it otherwise).
 profile=regtest
 while [ "$#" -ne 0 ]; do
     [ "$#" -ge 2 ] || usage
