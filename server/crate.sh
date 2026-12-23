@@ -114,6 +114,8 @@ install_binary() {
     # mini cannot start fails here.
     version="$("$file" --version)"
     version="${version##* }"
+    # Without the commit it may name (0.14.0+1a2b3c4): cargo lists the version alone.
+    version="${version%%+*}"
     [[ $version == [0-9]* ]] || {
         echo "$file gives no version to --version." >&2
         return 1
