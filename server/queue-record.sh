@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/usr/bin/env bash
 # One line a minute of totals of the waiting payments, from this machine's Bitview, never an id or an address,
 # appended to DIR/YYYY-MM.jsonl. cron runs it; `check [DIR]` says what is wrong with the record, or nothing.
 # Fields, stop and start: brain's notes/mono/queue-record/README.md.
@@ -16,7 +16,7 @@ if [ "${1:-}" = check ]; then
     [ "$age" -lt 5 ] || echo "last line is $age min old"
     day=$(date -u -v-1d +%Y-%m-%d)
     # (The day the record began has no full count.)
-    if [ "${first%T*}" \< "$day" ]; then
+    if [[ ${first%T*} < $day ]]; then
         missing=$((1440 - $(gzip -cdf "$@" | grep -c "^{\"t\":\"${day}T" || :)))
         # (A release or a reboot costs a few minutes.)
         [ "$missing" -le 10 ] || echo "$missing min missing on $day"
