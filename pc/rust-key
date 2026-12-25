@@ -18,7 +18,7 @@ fail() { echo "rust-key: $*" >&2; exit 1; }
 # The release's metadata left out of git cat-file --batch's files (stdin, each headed by "oid blob size path"): in the
 # lockfile, the version of each package of our own (one with no source); in a manifest, the metadata tables, the
 # package's own version and a path dependency's; elsewhere, the workspace's version as a quoted string ("V" or "vV", as
-# a generated file writes it). Each file comes out under a line naming it.
+# a generated file writes it) or in a README's install line ("--tag vV "). Each file comes out under a line naming it.
 # shellcheck disable=SC2016 # (awk's own $ fields)
 normal='
     left <= 0 && /^[0-9a-f]+ blob [0-9]+ / {
@@ -42,7 +42,7 @@ normal='
         if (/path = /) { gsub(/version = "[^"]*", */, ""); gsub(/, *version = "[^"]*"/, "") }
         print; next
     }
-    { gsub("\"v?" vre "\"", "\"@version@\""); print }'
+    { gsub("\"v?" vre "\"", "\"@version@\""); gsub("--tag v" vre " ", "--tag @version@ "); print }'
 
 key() {
     c=$(git -C "$mono" rev-parse --verify --quiet "$1^{commit}") || fail "no commit $1 in $mono"
@@ -57,7 +57,7 @@ key() {
     # shellcheck disable=SC2086
     listing=$(git -C "$mono" ls-tree -r "$c" -- $paths | grep -vE "	crates/($unserved_re)/") || fail "no Rust at $1"
     # shellcheck disable=SC2086
-    quoted=$(git -C "$mono" grep -lE "\"v?$vre\"" "$c" -- $paths $excludes ':(exclude)*Cargo.toml' ':(exclude)Cargo.lock' |
+    quoted=$(git -C "$mono" grep -lE -e "\"v?$vre\"|--tag v$vre " "$c" -- $paths $excludes ':(exclude)*Cargo.toml' ':(exclude)Cargo.lock' |
         sed "s/^$c://") || :
     files=$(printf '%s\n' "$listing" | cut -f 2 | grep -E '(^|/)Cargo\.(toml|lock)$')
     [ -z "$quoted" ] || files="$files
