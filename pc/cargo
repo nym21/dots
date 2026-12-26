@@ -205,6 +205,8 @@ exec /usr/bin/perl -e '
     sub slot_target {
         my ($target, $root) = @_;
         return 1 if $target =~ m{\A\Q$home\E/Library/Caches/(?:bitview-build|brain-scratch/\d{4}-\d\d-\d\d)/[^/]};
+        # (mono's scripts/rust-publish.sh packs the site's media in a folder it deletes itself.)
+        return 1 if $target =~ m{\A(?:/private)?/var/folders/(?:[^/]+/)+brk-rust-packing\.[^/]+/media/\d+/target\z};
         return defined $root && $target =~ m{\A\Q$root\E/target(?:/|\z)} && -d "$root/.git" && $root =~ m{\A\Q$home\E/Developer/(?:refs/)?[^/]+\z};
     }
     # Cargo config, CARGO_BUILD_TARGET_DIR and target overrides inside aliases are outside this check.
