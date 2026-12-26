@@ -161,9 +161,9 @@ case "$sub" in check | clippy | test | bindgen | api | surface)
         ONE_CARGO_HERE=1 exec "$HOME/Developer/brain/notes/mono/tools/minibuild.sh" "$@" ;; # (HERE: it hands back what it can't do)
 esac
 unset ONE_CARGO_HERE
-# (`package --no-verify` packs files and compiles nothing: the crate-size gate of a pages-only landing must not wait
-# in the build line, 12-19.)
-case "$sub $*" in package*--no-verify*) exec "$real" "$@" ;; esac
+# (`package` and `publish --no-verify` pack files and compile nothing: the crate-size gate of a pages-only landing must
+# not wait in the build line, 12-19, nor a release, mono's scripts/publish.mjs.)
+case "$sub $*" in package*--no-verify* | publish*--no-verify*) exec "$real" "$@" ;; esac
 # Nothing else compiles here: this Mac is the owner's (12-22: at a load of 158, two builds among it, they could not write to
 # their agents). The release path does (ONE_CARGO_FIRST: this Mac's own Bitview), and the owner, at a terminal.
 case "$sub $*" in "install "*--list*) sub=metadata ;; esac
@@ -205,8 +205,6 @@ exec /usr/bin/perl -e '
     sub slot_target {
         my ($target, $root) = @_;
         return 1 if $target =~ m{\A\Q$home\E/Library/Caches/(?:bitview-build|brain-scratch/\d{4}-\d\d-\d\d)/[^/]};
-        # (mono's scripts/rust-publish.sh packs the site's media in a folder it deletes itself.)
-        return 1 if $target =~ m{\A(?:/private)?/var/folders/(?:[^/]+/)+brk-rust-packing\.[^/]+/media/\d+/target\z};
         return defined $root && $target =~ m{\A\Q$root\E/target(?:/|\z)} && -d "$root/.git" && $root =~ m{\A\Q$home\E/Developer/(?:refs/)?[^/]+\z};
     }
     # Cargo config, CARGO_BUILD_TARGET_DIR and target overrides inside aliases are outside this check.
