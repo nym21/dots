@@ -99,7 +99,6 @@ fleet init     # On the workstation: what fleet needs from you, once: logins, tu
 fleet add m6-1 # On the workstation: bring a server into the fleet; fleet remove takes one out.
 fleet status   # On the workstation: one line per server, its role, and what is due.
 fleet role     # On the workstation: which servers serve prod and which next, and each one's site (its home network).
-fleet borrow   # On the workstation: the server to lend for heavy work now, never prod's last at its site; run it under its lock.
 fleet update   # On the workstation: update the systems of the servers out of prod; prod moves to those on its commit.
 fleet leave    # On the workstation: take a server out of prod, while two stay and every site keeps one; a take of its lock runs it.
 fleet join     # On the workstation: put back in prod every server that may serve it; health runs it hourly.
@@ -211,7 +210,7 @@ does for it, then writes its line, then runs `trex`; it then joins prod like
 any server, once it runs prod's commit. `fleet remove SERVER...` takes it out
 of prod's tunnels first (`fleet leave`: 75, nothing changed, when prod would
 fall below its floor), then, under the same lock, drops its line, then runs
-`trex`, which stops its forward; it keeps its own tunnel, and its hold follows
+`trex`, which drops its Rex host; it keeps its own tunnel, and its hold follows
 `fleet.conf` (brain's `server-lock`).
 
 ### Tunnels
@@ -267,13 +266,12 @@ span below its floor.
 
 ### Holds
 
-Timed work on a server, a benchmark or a profile, holds its lock in brain,
-`~/Developer/brain/bin/SERVER-lock`, or `next-m4-lock` and `next-m6-lock`,
-which take the last server of that CPU out of prod, else the last of that
-CPU. A server leaves prod only when its lock grants it: the lock's gate runs
-`fleet leave` at the front of the line, for every server the taker takes
-together (`LOCK_SET`, all or none), and while prod needs one for its floor
-the grant waits, its place kept; until then the server serves prod. Every `fleet` command that changes a server (`update`,
+Work on a server, a build or a benchmark, is a job of brain's `work`, which
+holds an M6 through its lock, `~/Developer/brain/bin/SERVER-lock`, while it
+has jobs for it. A server leaves prod only when its lock grants it: the
+lock's gate runs `fleet leave` at the front of the line, and while prod needs
+the server for its floor the grant waits, its place kept; until then the
+server serves prod. Every `fleet` command that changes a server (`update`,
 `restart`, `reboot`, `shutdown`, `tunnels`) takes its lock, as `fleet-auto`,
 before it updates it, restarts it or gives it prod, and keeps it until the run
 ends, or until a server it restarted serves again, so no timed work starts on
@@ -304,7 +302,7 @@ In a terminal, in turn:
    hostname the only DNS name pointing at it, and saves its token, each only
    where that differs.
 4. `mini`'s password on each server (see [Passwords](#passwords)).
-5. The Rex app's forwards to the servers, with `trex`.
+5. The servers as hosts of the Rex app, with `trex`.
 
 `ship status` says to run it, and which part is missing.
 
@@ -436,21 +434,8 @@ servers' Tailscale names work everywhere: `ssh mini@m6-2`,
 Tailscale SSH stays off: the servers take OpenSSH logins with your key alone.
 
 PC setup also makes `trex` available on your PATH, and `rex`, the Rex app's
-command-line tool, which the app keeps inside its bundle. Keep every server's
-Rex reachable from the Rex app with `trex`, which also makes each server a host
-of your Rex home, named after it, so the Rex app lists it and `rex -S SERVER`
-reaches it:
-
-```sh
-trex         # forward every server in pc/fleet.conf
-trex --stop  # stop them all until the next trex
-```
-
-The servers are those in `pc/fleet.conf`, by their Tailscale names. `trex`
-checks a new one once and skips it unless it accepts your SSH key as `mini` and
-runs a Rex server. Each server keeps the port it was first given, in
-`~/Library/Application Support/trex/ports`, so its host stays valid; `fleet init`,
-`fleet add` and `fleet remove` run `trex`. Each forward runs `ssh` as a
-LaunchAgent that starts at login and reconnects on its own. The Rex app only
-accepts http(s) hosts and Rex has no login on them, so any process on this Mac
-can use the ports to act as the servers' users.
+command-line tool, which the app keeps inside its bundle. `trex` makes each
+server in `pc/fleet.conf`, and no other, a host of your Rex home under its
+name, which Rex reaches over SSH as `mini` with your key: the Rex app lists it
+on every device, and `rex -S SERVER` reaches it. `fleet init`, `fleet add` and
+`fleet remove` run it.

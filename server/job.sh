@@ -8,6 +8,9 @@ set -euo pipefail
 # process of a later boot that took its number is never taken for it. The job
 # is a process group of its own, which stop ends whole.
 #
+# JOB=PATH, for another caller (brain's work): a job of its own beside
+# fleet's, its files PATH.log, PATH.pid and PATH.status.
+#
 #   job.sh start COMMAND   run COMMAND, a shell command, as the job; status 3
 #                          while an earlier one still runs
 #   job.sh status          the job's status once it ended, gone if it ended
@@ -17,7 +20,7 @@ set -euo pipefail
 #                          own, and give it status 124, as timeout(1) does;
 #                          nothing otherwise
 
-LOGS="$HOME/Library/Logs/dots"
+JOB="${JOB:-$HOME/Library/Logs/dots/fleet}"
 
 # This boot, as macOS names it: exact, where the boot time follows the clock.
 booted() {
@@ -32,35 +35,35 @@ alive() {
 # Whether the job's process runs, in this boot.
 running() {
     local pid boot
-    { read -r pid boot < "$LOGS/fleet.pid"; } 2>/dev/null || return 1
+    { read -r pid boot < "$JOB.pid"; } 2>/dev/null || return 1
     [ "$boot" = "$(booted)" ] && kill -0 "$pid" 2>/dev/null
 }
 
 case "$#:${1:-}" in
     2:start)
-        mkdir -p "$LOGS"
-        if [ ! -e "$LOGS/fleet.status" ] && running; then
-            echo "An earlier job of fleet's still runs here." >&2
+        mkdir -p "$(dirname "$JOB")"
+        if [ ! -e "$JOB.status" ] && running; then
+            echo "An earlier job ($JOB) still runs here." >&2
             exit 3
         fi
-        rm -f "$LOGS/fleet.status"
+        rm -f "$JOB.status"
         # A subshell keeps an exit in COMMAND from skipping the status, which is
         # written whole, so it is never read half written.
         set -m # the job leads a process group of its own
-        nohup bash -c "( $2 ); echo \$? > '$LOGS/fleet.status.new' && mv '$LOGS/fleet.status.new' '$LOGS/fleet.status'" \
-            </dev/null >"$LOGS/fleet.log" 2>&1 &
-        echo "$! $(booted)" > "$LOGS/fleet.pid"
+        nohup bash -c "( $2 ); echo \$? > '$JOB.status.new' && mv '$JOB.status.new' '$JOB.status'" \
+            </dev/null >"$JOB.log" 2>&1 &
+        echo "$! $(booted)" > "$JOB.pid"
         set +m
         ;;
     1:status)
         # The status, else the process, else the status again: a job that ends
         # between the two has written its status by then, so is never gone.
-        if [ -e "$LOGS/fleet.status" ]; then
-            cat "$LOGS/fleet.status"
+        if [ -e "$JOB.status" ]; then
+            cat "$JOB.status"
         elif running; then
             :
-        elif [ -e "$LOGS/fleet.status" ]; then
-            cat "$LOGS/fleet.status"
+        elif [ -e "$JOB.status" ]; then
+            cat "$JOB.status"
         else
             echo gone
         fi
@@ -68,11 +71,11 @@ case "$#:${1:-}" in
     1:stop)
         # A hangup (a dropped connection) must not leave it half done.
         trap '' HUP
-        [ ! -e "$LOGS/fleet.status" ] && running || exit 0
-        { read -r pid _ < "$LOGS/fleet.pid"; } 2>/dev/null
+        [ ! -e "$JOB.status" ] && running || exit 0
+        { read -r pid _ < "$JOB.pid"; } 2>/dev/null
         # Only the job's own process, never one that took its number.
         case "$(ps -o command= -p "$pid" 2>/dev/null)" in
-            *"$LOGS/fleet.status.new"*) ;;
+            *"$JOB.status.new"*) ;;
             *) exit 0 ;;
         esac
         kill -TERM -- "-$pid" 2>/dev/null || true
@@ -93,11 +96,11 @@ case "$#:${1:-}" in
             exit 1
         fi
         # The job's own status, if it ended meanwhile, stays.
-        echo 124 > "$LOGS/fleet.status.stop"
-        if ln "$LOGS/fleet.status.stop" "$LOGS/fleet.status" 2>/dev/null; then
-            echo "job.sh: stopped by fleet, which gave up on it." >> "$LOGS/fleet.log"
+        echo 124 > "$JOB.status.stop"
+        if ln "$JOB.status.stop" "$JOB.status" 2>/dev/null; then
+            echo "job.sh: stopped by its caller." >> "$JOB.log"
         fi
-        rm -f "${LOGS:?}/fleet.status.stop"
+        rm -f "${JOB:?}.status.stop"
         ;;
     *)
         echo "Usage: $0 start COMMAND | status | stop" >&2

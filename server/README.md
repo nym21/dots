@@ -177,7 +177,11 @@ as a build beside a serving Bitview stalls it: a release takes the mini out
 of prod, then builds and installs it there with `ship install --build REV
 PROFILE TOOLCHAIN`, or, on a mini identical to one that built it, installs
 that binary with `ship install --binary FILE REV`: in place of cargo's, the
-records naming its commit and version. `ship
+records naming its commit and version. When the new build changes Bitview's
+stored data, which the old one then can't read, the release has the old build
+and its data kept first, as a clone in
+`/Volumes/External/scratch/bitview-COMMIT`: an install of that commit puts both
+back, in place of reading the chain again. `ship
 update` and `ship fetch` leave Bitview as it is installed; `ship apply`
 restarts what runs another build than the one installed.
 The first run asks for `sudo` to install `com.local.workloads`, which starts the
@@ -280,12 +284,11 @@ for example `dbcache=8192` for the initial sync, then restart it with
 
 `server/bench.sh` runs in the foreground, like a terminal command, in a Rex pane
 or over SSH, which reach the external volume. It installs `bitviewd_bench` in
-the mode given, release when none, pinned to a release or a commit if one follows,
+the mode given, prod when none, pinned to a commit if one follows,
 to bench one build on several minis:
 
 ```sh
-ship bench                     # crates.io
-ship bench release 0.12.2      # that release
+ship bench                     # the official repository's prod branch
 ship bench next                # the official repository's next branch
 ship bench next 4a0464f5a      # that commit of it
 ship bench local               # ~/Developer/mono

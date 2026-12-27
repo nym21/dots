@@ -1,5 +1,4 @@
 cargo-edit
 cargo-machete
 cargo-release
-flamegraph
 samply

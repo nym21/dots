@@ -12,15 +12,15 @@ set -euo pipefail
 #
 #   fleet init [SERVER...]     what fleet needs from you, once: the tailnet's and
 #                              Cloudflare's logins, each server's own tunnel, its
-#                              password, and the Rex app's forwards
+#                              password, and its Rex host
 #   fleet add SERVER...        bring SERVER... into the fleet: what fleet needs
 #                              for it (fleet init SERVER...), then its
-#                              fleet.conf line, then its Rex forward (trex); it
+#                              fleet.conf line, then its Rex host (trex); it
 #                              then joins prod like any server
 #   fleet remove SERVER...     take SERVER... out of the fleet: its fleet tunnels
 #                              first (fleet leave, so 75 when prod would fall
 #                              below its floor), then its fleet.conf line, then
-#                              its Rex forward; it keeps its own tunnel, and its
+#                              its Rex host; it keeps its own tunnel, and its
 #                              hold follows fleet.conf (brain's server-lock)
 #   fleet status [SERVER...]   one line per server, its role, and what differs from fleet.conf
 #   fleet role [SERVER]        each server's role now and its site, or SERVER's role:
@@ -59,15 +59,6 @@ set -euo pipefail
 #   fleet health               fleet join, every tunnel fleet.conf names taken
 #                              off any Mac on the tailnet it lacks, then log
 #                              and report what fails, hourly
-#   fleet borrow [--all] [--keep SERVER] [CPU]
-#                              the server (of CPU, m4 or m6) to lend for heavy work
-#                              now, changing nothing: out of prod first, then from
-#                              the site with the most prod servers to spare, this
-#                              Mac's site, the least loaded; 75 when none can be.
-#                              --keep: SERVER unless more than load ranks another
-#                              above it. The work then runs under its lock
-#                              (SERVER-lock run), whose grant takes it out of prod
-#                              (fleet leave)
 #
 # Sites: the servers sit on different home networks, which can change at any
 # time, so each server's site is read live, as macOS names its network: the
@@ -81,7 +72,7 @@ set -euo pipefail
 # release's serve may also take a site's only server, any number of such sites
 # at once (the owner's rule of 12-17: every site of two or more keeps one
 # serving; two servers at two sites, one serves while the other installs).
-# Leave, borrow and any other convenience never empty one.
+# Leave and any other convenience never empty one.
 #
 # update, restart, reboot, shutdown and tunnels take brain's lock for timed
 # work on each server before they change it, and stop at one someone holds,
@@ -169,7 +160,7 @@ cf() {
 }
 
 usage() {
-    echo "Usage: fleet init | add SERVER... | remove SERVER... | status | update | restart | reboot | shutdown [--force] [SERVER...] | leave SERVER... | join | serve SERVER... | floor | purge [SERVER...] | role [SERVER] | borrow [--all] [--keep SERVER] [CPU] | tunnels [--force] | rotate TUNNEL... | log [SINCE] | health" >&2
+    echo "Usage: fleet init | add SERVER... | remove SERVER... | status | update | restart | reboot | shutdown [--force] [SERVER...] | leave SERVER... | join | serve SERVER... | floor | purge [SERVER...] | role [SERVER] | tunnels [--force] | rotate TUNNEL... | log [SINCE] | health" >&2
     exit 1
 }
 
@@ -492,15 +483,10 @@ left_alone() {
 holder() {
     [ ! -x "$LOCKS/$1-lock" ] || "$LOCKS/$1-lock" status | awk 'NR == 1 && $1 == "held:" { print $2 }'
 }
-# Who waits in that lock's line but fleet (fleet-auto), a name a
-# line, up to the first the lock says is not yet granted (a taker of several
-# servers that can't have them all yet): the server serves prod meanwhile, and
-# that taker's grant takes it out. With all, every one.
+# Who waits in that lock's line but fleet (fleet-auto), a name a line.
 waiting() {
-    [ ! -x "$LOCKS/$1-lock" ] || "$LOCKS/$1-lock" status | awk -v all="${2:-}" '
-        $1 == "in" && $2 == "line:" { for (i = 3; i <= NF; i++) line[++n] = $i }
-        $1 == "not" && $2 == "yet:" && all == "" { blocked[$3] }
-        END { for (i = 1; i <= n && !(line[i] in blocked); i++) if (line[i] != "fleet-auto") print line[i] }'
+    [ ! -x "$LOCKS/$1-lock" ] || "$LOCKS/$1-lock" status |
+        awk '$1 == "in" && $2 == "line:" { for (i = 3; i <= NF; i++) if ($i != "fleet-auto") print $i }'
 }
 
 # What SERVER does now: serving; catching up, its tunnels serving, Bitview
@@ -617,7 +603,7 @@ counted() {
     local tunnel="$1" server
     shift
     for server; do
-        ! in_state "$tunnel" ready | grep -qx "$server" || ! current "$server" "$tunnel" || echo "$server"
+        ! grep -qx "$server" <<< "$(in_state "$tunnel" ready)" || ! current "$server" "$tunnel" || echo "$server"
     done
 }
 
@@ -691,7 +677,7 @@ keeps_floor() {
 # now and those gaining it), keeps a server at every site that has one holding
 # it ready now. A site loses its last only when those leaving it must go, as
 # $out says: own, their own work (down); move, prod moving to a commit they do
-# not run (converge, serve); never otherwise (leave, borrow). Then one site at
+# not run (converge, serve); never otherwise (leave). Then one site at
 # a time, and none while another site already has none (or gains one), said
 # loudly. In fleet serve, a site of one server may lose it whatever the rest.
 # It says why not.
@@ -1557,7 +1543,7 @@ retunnel() {
 # status 75, nothing changed, so the grant waiting on it asks again; 3 while
 # another fleet run holds the lock. Read under it, even when all are out: a
 # join running now may be putting one back. brain's SERVER-lock runs
-# this at its gate, just before a grant, for the taker's whole set.
+# this at its gate, just before a grant.
 leave_prod() {
     local server shared tunnel leaving=''
     lock
@@ -1652,7 +1638,7 @@ serve_prod() {
     for server; do
         case "$(holder "$server")" in
             '' | fleet-auto | release-mjs-*) ;;
-            *) holding "$tunnel" | grep -qx "$server" || { echo "$server is held, so $tunnel stays as it is." >&2; exit 75; } ;;
+            *) grep -qx "$server" <<< "$(holding "$tunnel")" || { echo "$server is held, so $tunnel stays as it is." >&2; exit 75; } ;;
         esac
         up "$server" || { echo "$server does not serve, so $tunnel stays as it is." >&2; exit 1; }
         served="$served $(serving_state "$work/live.$server" | sed -n 's/.*rev=\([^#]*\)#.*/\1/p')"
@@ -1715,7 +1701,7 @@ rotate() {
             gained=$((gained + 1))
             start="$SECONDS"
             until [ "$(minus "$(connectors "$id")" "$old" | wc -l)" -ge "$gained" ] &&
-                { probe; in_state "$tunnel" ready | grep -qx "$server"; }; do
+                { probe; grep -qx "$server" <<< "$(in_state "$tunnel" ready)"; }; do
                 if [ $((SECONDS - start)) -ge 120 ]; then
                     echo "$tunnel is not connected again on $server after 2 minutes; stopping here." >&2
                     exit 1
@@ -1945,7 +1931,7 @@ tunnels() {
 # What fleet needs from you, once, for this Mac or after adding a server to
 # fleet.conf, each part only where it is missing, so a rerun changes nothing:
 # the tailnet's login, Cloudflare's, each SERVER's own tunnel, or all of
-# theirs, mini's password on each, and the Rex app's forwards to them.
+# theirs, mini's password on each, and the Rex app's hosts for them.
 init() {
     if [ ! -t 0 ]; then
         echo "fleet init may ask you to log in, and for passwords; run it in a terminal." >&2
@@ -1970,7 +1956,7 @@ init() {
 
 # Bring SERVER..., each set up as a server (server/README.md) and on the
 # tailnet under its name, into the fleet: what fleet needs for them (init),
-# then their fleet.conf line, then their Rex forwards. Each then joins prod
+# then their fleet.conf line, then their Rex hosts. Each then joins prod
 # like any server, once it runs prod's commit (a release installs it there). A
 # rerun does only what is missing.
 add() {
@@ -1984,7 +1970,7 @@ add() {
     echo "== fleet.conf"
     for server; do
         # shellcheck disable=SC2046
-        servers | grep -qx "$server" || set_servers $(servers) "$server"
+        grep -qx "$server" <<< "$(servers)" || set_servers $(servers) "$server"
     done
     grep '^servers ' "$CONF"
     echo "== Rex"
@@ -1994,7 +1980,7 @@ add() {
 # Take SERVER... out of the fleet: their fleet tunnels first, all or none
 # (fleet leave: 75, nothing changed, when prod would fall below its floor),
 # then, under the same lock, so no join puts them back between, their
-# fleet.conf line, then their Rex forwards. Each keeps its own tunnel, which
+# fleet.conf line, then their Rex hosts. Each keeps its own tunnel, which
 # reaches it alone; its hold follows fleet.conf (brain's server-lock).
 remove() {
     leave_prod "$@"
@@ -2191,63 +2177,6 @@ watch() {
     report
 }
 
-# fleet borrow: the server to lend for heavy work now, of CPU if given (a name
-# prefix: m4, m6), changing nothing: one serving, with no job of fleet's, held
-# and waited for by no one, and out of prod or free to leave it (keeps_floor,
-# as its lock's grant asks through fleet leave). Out of prod first, then from
-# the site with the most servers in prod, then this Mac's site, then the least
-# loaded per core. With --all, every server, best first, and why it is lent or
-# not. 75, naming why, when none can be.
-borrow() {
-    local all='' keep='' server other tunnel why bad mine site in spare here load prod rows
-    [ "${1:-}" != --all ] || { all=1; shift; }
-    [ "${1:-}" != --keep ] || { keep="${2:?}"; shift 2; }
-    work="$(mktemp -d)"
-    trap 'rm -rf "$work"' EXIT
-    roles
-    prod="$(role_tunnels prod | cut -d ' ' -f 1)"
-    mine="$(bash -c "$SITE_SH" | sed -n 's/^site //p')"
-    rows="$(for server in $(servers); do
-        case "$server" in "${1:-}"*) ;; *) continue ;; esac
-        why=''
-        if ! answered "$server"; then why="does not answer"
-        elif ! up "$server"; then why="does not serve"
-        elif busy "$server"; then why="a job of fleet's runs there"
-        elif [ -n "$(holder "$server")" ]; then why="held by $(holder "$server")"
-        elif [ -n "$(waiting "$server" all)" ]; then why="waited for by $(waiting "$server" all | xargs)"
-        fi
-        in=0
-        for tunnel in $(minus "$(tokens "$server")" "$server"); do
-            in=1
-            [ -n "$why" ] || why="$(keeps_floor "$tunnel" "$server" 2>&1)" || :
-        done
-        site="$(site_of "$server")"
-        spare="$(for other in $(in_state "$prod" ready); do site_of "$other"; done | grep -cxF "${site:-none}" || :)"
-        here=1
-        [ -z "$mine" ] || [ "$site" != "$mine" ] || here=0
-        load="$(awk '$1 == "load" { printf "%.2f", $3 / $NF }' "$work/live.$server")"
-        if [ -n "$why" ]; then
-            why="not lent: $why"
-        else
-            why="lent: $([ "$in" = 0 ] && echo "out of prod" || echo "in prod, $spare of its site's in prod"), $([ "$here" = 0 ] && echo "this Mac's site" || echo "another site than this Mac's"), load $load a core"
-        fi
-        bad=1
-        [ "${why%%:*}" != lent ] || bad=0
-        other=1
-        [ "$server" != "$keep" ] || other=0
-        printf '%d %d %d %d %d %s %s\t%s\n' "$bad" "$in" "$((in ? -spare : 0))" "$here" "$other" "${load:-9}" "$server" "$why"
-    done | sort -s -k1,1n -k2,2n -k3,3n -k4,4n -k5,5n -k6,6g)"
-    if [ -n "$all" ]; then
-        awk -F '\t' '{ split($1, f, " "); printf "%-6s %s\n", f[7], $2 }' <<< "$rows"
-    fi
-    if [ "$(head -c 1 <<< "$rows")" != 0 ]; then
-        [ -n "$all" ] || awk -F '\t' '{ split($1, f, " "); printf "%s: %s\n", f[7], $2 }' <<< "$rows" >&2
-        echo "No server can be lent now." >&2
-        exit 75
-    fi
-    [ -n "$all" ] || head -1 <<< "$rows" | awk -F '\t' '{ split($1, f, " "); print f[7] }'
-}
-
 [ "$#" -ge 1 ] || usage
 command="$1"
 shift
@@ -2259,9 +2188,9 @@ case "$command:${1:-}" in
         ;;
 esac
 case "$command" in
-    log | rotate | borrow | add) ;;
+    log | rotate | add) ;;
     *) for server; do
-        servers | grep -qx "$server" || { echo "$server is not in $CONF." >&2; exit 1; }
+        grep -qx "$server" <<< "$(servers)" || { echo "$server is not in $CONF." >&2; exit 1; }
     done ;;
 esac
 case "$command" in
@@ -2329,10 +2258,6 @@ case "$command" in
     serve)
         [ "$#" -gt 0 ] || usage
         serve_prod "$@"
-        ;;
-    borrow)
-        [ "$#" -le 4 ] || usage
-        borrow "$@"
         ;;
     floor)
         [ "$#" -eq 0 ] || usage

@@ -2,184 +2,28 @@
 
 set -eu
 
-usage() {
-    echo "usage: $0 [--stop]" >&2
-    exit 2
-}
+# Make each server of fleet.conf, and no other, a host of your Rex home under
+# its name, reached over SSH as mini with your key, so the Rex app lists it on
+# every device and rex -S NAME reaches it.
 
-# Keep the Rex server of every server in fleet.conf reachable at
-# http://127.0.0.1:PORT over SSH, as LaunchAgents that start at login and
-# reconnect on their own. Servers log in as mini with your SSH key; one where
-# that fails or no Rex server runs is skipped. Each server keeps the port it
-# was first given, and is a host of your Rex home under its name, at that
-# port, so the Rex app lists it and rex -S NAME reaches it.
-# The Rex app only takes http(s) hosts, and Rex has no login on them, so any
-# process on this Mac can use the ports to act as the servers' users.
+[ "$#" -eq 0 ] || { echo "usage: $0" >&2; exit 2; }
 
-stop=0
-case "$#:${1:-}" in
-    0:) ;;
-    1:--stop) stop=1 ;;
-    *) usage ;;
-esac
+servers="$(awk '$1 == "servers" { for (i = 2; i <= NF; i++) print $i }' "$(dirname "$(readlink -f "$0")")/fleet.conf")"
+[ -n "$servers" ] || { echo "$0: no servers in fleet.conf" >&2; exit 1; }
+hosts="$(rex hosts list --json | jq -r '.hosts[]?.host | "\(.label) \(.endpoints | join(" "))"')"
 
-server_user=mini
-remote_socket="/Users/$server_user/Library/Application Support/rex/server.sock"
-first_port=7401
-ports="$HOME/Library/Application Support/trex/ports"
-agents="$HOME/Library/LaunchAgents"
-domain="gui/$(id -u)"
-
-# Make HOST a Rex host reached at http://127.0.0.1:PORT, adding or correcting
-# it as needed, and say where it is.
-register() {
-    url="http://127.0.0.1:$2"
-    current="$(rex hosts list --json 2>/dev/null |
-        jq -r --arg host "$1" '.hosts[]? | select(.host.label == $host) | .host.endpoints | join(" ")')"
-    if [ -z "$current" ]; then
-        rex hosts add "$1" "$url" --icon macmini >/dev/null
-    elif [ "$current" != "$url" ]; then
-        rex hosts edit "$1" --endpoint "$url" >/dev/null
-    fi
-    echo "$1: $url"
-}
-
-unload() {
-    launchctl bootout "$domain/$1" 2>/dev/null || true
-    # bootout can return before launchd finishes removing the service, and an
-    # immediate bootstrap then fails with an I/O error.
-    for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
-        launchctl print "$domain/$1" >/dev/null 2>&1 || break
-        sleep 0.25
-    done
-}
-
-write_plist() {
-    host="$1"
-    port="$2"
-    log="$HOME/Library/Logs/trex-$host.log"
-    cat > "$3" <<PLIST
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-    <key>Label</key>
-    <string>com.local.trex.$host</string>
-
-    <key>ProgramArguments</key>
-    <array>
-        <string>/usr/bin/ssh</string>
-        <string>-N</string>
-        <string>-o</string>
-        <string>BatchMode=yes</string>
-        <string>-o</string>
-        <string>ExitOnForwardFailure=yes</string>
-        <string>-o</string>
-        <string>ServerAliveInterval=15</string>
-        <string>-o</string>
-        <string>ServerAliveCountMax=3</string>
-        <string>-L</string>
-        <string>127.0.0.1:$port:$remote_socket</string>
-        <string>$server_user@$host</string>
-    </array>
-
-    <key>StandardOutPath</key>
-    <string>$log</string>
-    <key>StandardErrorPath</key>
-    <string>$log</string>
-
-    <key>RunAtLoad</key>
-    <true/>
-
-    <key>KeepAlive</key>
-    <true/>
-
-    <key>ThrottleInterval</key>
-    <integer>10</integer>
-</dict>
-</plist>
-PLIST
-    plutil -lint "$3" >/dev/null
-}
-
-hosts=''
-pending=''
-failed=0
-work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
-mkdir -p "$agents" "$HOME/Library/Logs" "$(dirname "$ports")"
-touch "$ports"
-
-if [ "$stop" -eq 0 ]; then
-    hosts="$(awk '$1 == "servers" { for (i = 2; i <= NF; i++) print $i }' "$(dirname "$(readlink -f "$0")")/fleet.conf")"
-fi
-
-# Stop every forward whose settings changed before starting any, so hosts can
-# swap ports.
-for host in $hosts; do
-    label="com.local.trex.$host"
-    port="$(awk -v host="$host" '$1 == host { print $2; exit }' "$ports")"
-    if [ -z "$port" ]; then
-        if ! ssh -o BatchMode=yes -o ConnectTimeout=10 "$server_user@$host" \
-            "test -S '$remote_socket'" </dev/null >/dev/null 2>&1; then
-            echo "$host: skipped, no key login as $server_user or no Rex server"
-            continue
-        fi
-        port="$(awk -v port="$first_port" '$2 >= port { port = $2 + 1 } END { print port }' "$ports")"
-        echo "$host $port" >> "$ports"
-    fi
-
-    write_plist "$host" "$port" "$work/$label.plist"
-    if cmp -s "$work/$label.plist" "$agents/$label.plist" &&
-        launchctl print "$domain/$label" >/dev/null 2>&1; then
-        register "$host" "$port"
-        continue
-    fi
-    unload "$label"
-    pending="$pending $host:$port"
-done
-
-# Stop the forwards to servers no longer in fleet.conf, or all of them with --stop.
-for plist in "$agents"/com.local.trex.*.plist; do
-    [ -e "$plist" ] || continue
-    label="$(basename "$plist" .plist)"
-    case " $(echo $hosts) " in
-        *" ${label#com.local.trex.} "*) continue ;;
+for server in $servers; do
+    url="ssh://mini@$server"
+    case "$(echo "$hosts" | awk -v server="$server" '$1 == server { $1 = ""; print }')" in
+        '') rex hosts add "$server" "$url" --icon macmini >/dev/null ;;
+        " $url") ;;
+        *) rex hosts edit "$server" --endpoint "$url" >/dev/null ;;
     esac
-    unload "$label"
-    rm -f "$plist"
-    echo "${label#com.local.trex.}: stopped"
+    echo "$server: $url"
 done
 
-for entry in $pending; do
-    host="${entry%:*}"
-    port="${entry##*:}"
-    label="com.local.trex.$host"
-    if nc -z 127.0.0.1 "$port" 2>/dev/null; then
-        echo "$host: something else already listens on 127.0.0.1:$port" >&2
-        failed=1
-        continue
-    fi
-    mv "$work/$label.plist" "$agents/$label.plist"
-    if ! launchctl bootstrap "$domain" "$agents/$label.plist"; then
-        failed=1
-        continue
-    fi
-
-    connected=0
-    for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
-        if nc -z 127.0.0.1 "$port" 2>/dev/null; then
-            connected=1
-            break
-        fi
-        sleep 0.5
-    done
-    if [ "$connected" -eq 1 ]; then
-        register "$host" "$port"
-    else
-        echo "$host: not connected yet; log: $HOME/Library/Logs/trex-$host.log" >&2
-        failed=1
-    fi
+# A server gone from fleet.conf; any other host is yours.
+echo "$hosts" | while read -r label url; do
+    [ "$url" = "ssh://mini@$label" ] || continue
+    echo "$servers" | grep -qx "$label" || { rex hosts remove "$label" </dev/null >/dev/null; echo "$label: removed"; }
 done
-
-exit "$failed"

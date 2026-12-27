@@ -193,12 +193,19 @@ $(awk -F '\t' -v c="$1" -v k="$k" '
 EOF
 }
 
+# Waits for the lock on descriptor $1. macOS's own wait on a descriptor (lockf N)
+# asks again without a pause, a whole core for as long as it waits.
+lock() {
+    while rc_lock=0; lockf -s -t 0 "$1" || rc_lock=$?; [ "$rc_lock" = 75 ]; do sleep 1; done
+    return "$rc_lock"
+}
+
 # Writes commit $1's verdict $2 (text $3) unless a final one is there (two
 # watchers): a pass or a fail is final, a release-pass gives way to both.
 verdict() (
     mkdir -p "$dir"
     exec 8>>"$record.lock"
-    lockf 8
+    lock 8
     verdict_of "$1"
     case $2:$v in held:* | *: | fail:release-pass | pass:release-pass) ;; *) exit 0 ;; esac
     printf '%s\t%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$1" "$2" "$3" "$k" >>"$record"
@@ -468,7 +475,7 @@ check() {
         if [ -n "$1" ]; then verdict_of "$1"; [ -z "$v" ] || { target=$1; break; }; fi
         mkdir -p "$dir"
         exec 9>"$dir/.lock"
-        lockf 9 || fail "cannot lock $dir"
+        lock 9 || fail "cannot lock $dir"
         # Read under the lock: a run that queued before an acceptance run pinned :3110 must not swap it after (12-19).
         [ -n "$1" ] || pinned
         target=${1:-$(next)}

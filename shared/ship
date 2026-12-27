@@ -26,7 +26,7 @@ usage() {
             echo "  install --binary FILE REV   put FILE, a bitviewd an identical mini built from commit REV, in place of the installed one" >&2
             echo "  start                       start the workloads that are not running" >&2
             echo "  stop [NAME...]              stop the workloads cleanly: bitcoind bitviewd tunnels" >&2
-            echo "  bench [MODE [PIN]]          run the Bitview benchmark, of a release or commit if pinned" >&2
+            echo "  bench [MODE [PIN]]          run the Bitview benchmark, of a commit if pinned" >&2
             echo "  locate                      play a sound to find this mini" >&2
             echo "  reboot | shutdown           stop the workloads cleanly, then restart or turn off this mini" >&2
             ;;

@@ -69,17 +69,6 @@ sim_four P0
 sim_fleet leave m6-1 > /dev/null
 check "a leave of two, three serving: 75, neither leaves" eval \
     'status_is 75 sim_fleet leave m4-2 m6-2 && sim_final "m4-1 m4-2 m6-2" P0 && grep -q "below its floor of 2" "$SIM/out"'
-# A taker of several servers the lock says is not yet (it can't have them all) leaves its server serving prod.
-sim_four P0
-sim_fleet leave m6-2 > /dev/null
-mkdir -p "$SIM/home/Developer/brain/bin"
-printf '#!/bin/bash\n[ "$1" != status ] || printf "free\\nin line: release-1\\nnot yet: release-1 (waits for m4-2)\\n"\n' \
-    > "$SIM/home/Developer/brain/bin/m6-2-lock"
-chmod +x "$SIM/home/Developer/brain/bin/m6-2-lock"
-check "a server whose waiter is not yet: fleet join puts it back in prod" eval \
-    'sim_fleet join && grep -qx prod "$SIM/m/m6-2/applied"'
-rm "$SIM/home/Developer/brain/bin/m6-2-lock"
-
 # With a server dead, two out would leave prod on one, under its floor.
 sim_four P0
 touch "$SIM/m/m6-1/unreachable"
@@ -88,7 +77,7 @@ check "one dead, one out: a second leave waits (75), the floor of 2" status_is 7
 
 # Any count. Outside a release's round prod keeps its floor of 2; in one (fleet serve, a release holding the others)
 # one may serve while the others install (the owner's rule of 12-17, for releases alone). State x event, two servers:
-#   both serve:                a leave or borrow of either waits (75), an update keeps both in prod; one crashed:
+#   both serve:                a leave of either waits (75), an update keeps both in prod; one crashed:
 #                              health fails prod, 1 of 2
 #   round 1 (m4-2 held):       the release's serve of m4-1; the hourly join keeps m4-2 out; health is fine; a leave of
 #                              m4-1 waits; m4-1 crashed: health fails prod, 0 of 1
@@ -97,7 +86,6 @@ check "one dead, one out: a second leave waits (75), the floor of 2" status_is 7
 failed() { rm -rf "${dots_state:?}/failing"; sim_fleet health > /dev/null; [ "$(cut -f 2 "$dots_state/failing/prod.prod" 2>/dev/null | cut -d '(' -f 1)" = "$1" ]; }
 sim_servers P0 m4-1:a m4-2:a
 check "both serving at one site: a leave waits (75), the floor of 2" eval 'status_is 75 sim_fleet leave m4-2 && grep -qx prod "$SIM/m/m4-2/applied"'
-check "nor is either lent" status_is 75 sim_fleet borrow
 check "an update readies it in prod, never out" eval 'sim_fleet update m4-2 && grep -qx prod "$SIM/m/m4-2/applied" && grep -qx prod "$SIM/m/m4-1/applied"'
 sim_servers P0 m4-1:a m4-2:b
 check "a bench never empties a site: a leave of either waits (75)" eval \
