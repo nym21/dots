@@ -40,8 +40,9 @@ if [ ! -x "$dest/$bin" ] || [ ! -f "$dest/$bin.sha256" ]; then
     # (rsync gives the file its name once it is whole.)
     [ -x "$made/$bin" ] || (cd "$mono" && exec "$HOME/Developer/brain/notes/mono/tools/minibuild.sh" --at "$sha" \
         --get "$profile/$bin" --to "$made" build --locked --profile "$profile" --bin "$bin") >&2 || fail "cargo build failed for $sha ($bin)"
-    # Its checksum, then the binary under its name, in one short lock: seen there, both are complete. Entries nobody asked for in
-    # a day go (five were kept until 12-22, too few for the seats).
+    # Its checksum, then the binary under its name, in one short lock: seen there, both are complete. The 12 last asked for stay,
+    # 4 GB (a day's were 15 GB on 12-27; five, until 12-22, were too few for the seats), and so does a build begun and not
+    # fetched, for two days.
     lockf -k "$root/.locks/publish" sh -s "$root" "$dest" "$bin" "$made" <<'PUBLISH' || fail "cannot publish $bin for $sha"
 root=$1 dest=$2 bin=$3 made=$4
 if [ -x "$made/$bin" ]; then
@@ -49,7 +50,8 @@ if [ -x "$made/$bin" ]; then
         printf '%s  %s\n' "${digest%% *}" "$bin" >"$dest/$bin.sha256" && mv -f "$made/$bin" "$dest/$bin" && rm -rf "$made" || exit 1
 fi
 [ -x "$dest/$bin" ] || exit 1
-find "$root" -mindepth 1 -maxdepth 1 -type d -name '[0-9a-f]*-*' -mtime +0 -exec rm -rf {} + ||
+touch "$dest"
+{ ls -td "$root"/[0-9a-f]*-* | tail -n +13; find "$root" -maxdepth 1 -name '.mini.*' -mtime +1; } | xargs rm -rf ||
     printf 'bitview-bin: cannot prune %s\n' "$root" >&2
 PUBLISH
 fi
