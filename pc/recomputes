@@ -10,7 +10,7 @@
 set -eu
 mono=${MONO:-$HOME/Developer/mono}
 [ $# = 2 ] || { echo "usage: recomputes FROM TO" >&2; exit 2; }
-changed=$(git -C "$mono" diff --no-ext-diff --name-only -G'Version::|VERSION.*=' "$1" "$2" -- 'crates/*.rs' \
+changed=$(git -C "$mono" diff --no-ext-diff --name-only -G'(^|[^A-Za-z_])Version::|VERSION.*=' "$1" "$2" -- 'crates/*.rs' \
     ':(exclude)crates/bitview_client') || { echo "recomputes: git can't compare $1 and $2" >&2; exit 2; }
 marked=$(git -C "$mono" diff --no-ext-diff --name-only "$1" "$2" | git -C "$mono" check-attr --source "$2" --stdin stored-version \
     | awk -F': ' '$3 == "set" { print $1 }') || { echo "recomputes: git can't read $2's attributes" >&2; exit 2; }
