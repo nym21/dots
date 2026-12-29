@@ -98,10 +98,13 @@ agent_domain="gui/$(id -u)"
 agent_dir="$HOME/Library/LaunchAgents"
 mkdir -p "$agent_dir" "$HOME/Library/Logs"
 link "$ROLE_DIR/bitview-dev" "$HOME/.local/bin/bitview-dev"
+link "$ROLE_DIR/t3-alive" "$HOME/.local/bin/t3-alive"
 # bitview-dev builds what bitviewd runs, and restarts it onto each build.
 # session-alarm's token is its tunnel's, "mac", from Cloudflare (cf tunnels
 # token get), kept by hand in ~/.config/session-alarm/token.
-for job in bitviewd bitview-dev session-alarm; do
+# t3-alive's thread, the one told of a second hang in a day, by hand too, in
+# ~/.config/t3-alive/thread.
+for job in bitviewd bitview-dev session-alarm t3-alive; do
     label=com.local.$job
     plist="$agent_dir/$label.plist"
     if ! cmp -s "$ROLE_DIR/$label.plist" "$plist" ||

@@ -66,6 +66,8 @@ installs the private `stream` repo, the home video server.
 
 This Mac comes back by itself after any restart: FileVault stays off, as macOS
 refuses automatic login with it on, and setup says when either is wrong.
+`pc/session-guard` restarts it when its login session is lost, and
+`pc/t3-alive` restarts T3 Code when it hangs (each says when, and when not).
 `pc/password.sh` gives its user a new password, five random words shown once,
 and sets it everywhere that holds it: the account, the login keychain, the
 "agent mac password" item and automatic login.

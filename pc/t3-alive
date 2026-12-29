@@ -1,0 +1,121 @@
+#!/bin/bash
+# T3 that hangs is restarted. launchd starts it again when it ends, but one that
+# hangs stays, and with it every agent of this Mac and the owner's way to them.
+# A restart ends the running turn of every agent, so in doubt nothing is done.
+#
+#   T3 (port 3773)            and                                      what happens
+#   answers                   no restart since it last did             nothing
+#   answers                   restarted by this                        the owner told; the second in a day, a thread too
+#   no answer, under 5 times  any                                      asked again, 45 s later
+#   no answer, 5 times or     nobody logged in here                    nothing: session-guard's
+#   more in a row             it started < 10 min ago                  nothing: still starting
+#                             nor do Cinema and this Mac's Bitview     nothing, and counted from the start: the Mac is stuck
+#                             it isn't there at all, or an update      nothing for the first 35 times, half an hour
+#                             of it or a release runs
+#                             restarted < 1 h ago, or not once         nothing, and the owner told once
+#                             answered since
+#                             none of these                            what hung is kept, then a restart
+#
+# An answer is any within 15 s: its event loop's longest stop was 38 s, on
+# 2026-11-22 with the memory full, so five in a row, three to five minutes, is no stop.
+# A LaunchAgent runs it a minute after it last ended. Log: ~/Library/Logs/t3-alive.log,
+# and what was kept of each hang beside it, in t3-alive/.
+# ~/.config/t3-alive/thread, by hand: the T3 thread told of a second one in a day.
+set -u
+port="${T3_ALIVE_PORT:-3773}" pause="${T3_ALIVE_PAUSE:-45}" others="${T3_ALIVE_OTHERS:-8080 3110}" # (the test has its own)
+service=com.t3tools.t3code.service
+logs="$HOME/.t3/userdata/logs"
+kept="$HOME/Library/Logs/t3-alive"
+state="$HOME/Library/Caches/t3-alive" # restarted: when it last did; tell: the same, until T3 answers;
+# said: that it didn't help; second: what a thread is still to be told
+mkdir -p "$state" "$kept"
+
+say() { echo "$(date '+%F %T') $*"; }
+text() { bun "$HOME/Developer/brain/tools/ping" --sure "$1" >/dev/null; }
+recent() { [ -n "$(find "$1" -mmin "-$2" 2>/dev/null)" ]; } # FILE MINUTES
+at() { date -r "$1" +%H:%M; }
+answers() { curl -s -o /dev/null -m 15 "http://127.0.0.1:$port/"; }
+stuck() {
+    local one
+    for one in $others; do
+        curl -s -o /dev/null -m 15 "http://127.0.0.1:$one/"
+        [ $? = 28 ] || return 1 # (28: no answer in time; a refusal is one)
+    done
+}
+server() { pgrep -a -xf '.*/\.t3/runtime/versions/[^ ]*/t3 serve( .*)?' | head -1; }
+young() { ps -o etime= -p "$1" | awk '{ sub(/^ */, "") } /^0[0-9]:[0-9][0-9]$/ { found = 1 } END { exit !found }'; } # PID: under 10 min
+
+# Why nothing is done though T3 doesn't answer; nothing said: a restart is right.
+doubt() {
+    local pid
+    [ "$(stat -f %Su /dev/console)" = "$(id -un)" ] || { echo "nobody is logged in"; return; }
+    pid="$(server)"
+    if [ -n "$pid" ] && young "$pid"; then echo "it started less than ten minutes ago"; return; fi
+    if stuck; then echo "stuck"; return; fi
+    if [ "$1" -lt 35 ] && [ -z "$pid" ]; then echo "there is no T3: stopped, or not started yet"; return; fi
+    if [ "$1" -lt 35 ] && pgrep -f 't3 update|t3 up |restart-all\.sh|release\.mjs' >/dev/null; then echo "an update or a release runs"; return; fi
+    if [ -f "$state/tell" ] || recent "$state/restarted" 60; then
+        echo "restarted at $(at "$state/restarted")"
+        if [ ! -f "$state/said" ] && ! recent "$state/restarted" 10; then
+            text "T3 is not answering, though it was restarted at $(at "$state/restarted")." && touch "$state/said"
+        fi
+    fi
+}
+
+# What hung, in a line, and all there is to look for the cause in: its logs are
+# written over within the hour.
+evidence() {
+    local pid dir process last
+    pid="$(server)"
+    dir="$kept/$(date +%Y%m%d-%H%M%S)"
+    mkdir -p "$dir"
+    process="$(ps -o state=,%cpu=,rss= -p "${pid:-0}" | awk '{ printf "state %s, %s%% of a core, %d MB", $1, $2, $3 / 1024 }')"
+    last="$(tail -n 1 "$logs/event-loop-stalls.ndjson" | sed -E 's/.*"time":"([^"]*)".*"delayMaxMs":([0-9]+).*/\1, \2 ms/')"
+    {
+        uptime
+        sysctl kern.memorystatus_vm_pressure_level vm.swapusage
+        df -h "$HOME"
+        ps -Ao pid,ppid,state,%cpu,rss,etime,comm -r | head -40
+        lsof -nP -iTCP:"$port"
+    } > "$dir/mac.txt" 2>&1
+    tail -n 5 "$logs/event-loop-stalls.ndjson" > "$dir/event-loop-stalls.ndjson"
+    tail -n 2000 "$logs/server.trace.ndjson" > "$dir/server.trace.ndjson"
+    tail -n 2000 "$logs/boot-service.log" > "$dir/boot-service.log"
+    echo "the server: ${process:-not running}; its event loop's last long stop: ${last:-none}; the last thing it noted: $(date -r "$logs/server.trace.ndjson" '+%F %T'); load $(sysctl -n vm.loadavg | tr -d '{}'), memory pressure $(sysctl -n kern.memorystatus_vm_pressure_level); kept in $dir"
+}
+
+n=0 since="$(date +%T)"
+until answers; do
+    n=$((n + 1))
+    if [ $n -ge 5 ]; then
+        why="$(doubt $n)"
+        if [ -z "$why" ]; then
+            hung="no answer since $since, $n times in a row: $(evidence)"
+            ! recent "$state/restarted" 1440 || echo "The one before: $(at "$state/restarted"). This one: $hung" > "$state/second"
+            # (Without them it would restart T3 every five minutes.)
+            touch "$state/restarted" "$state/tell" || { say "$hung: left alone, as $state can't be written"; exit 1; }
+            say "$hung: restarting"
+            launchctl kickstart -k "gui/$(id -u)/$service" ||
+                launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/$service.plist" ||
+                { say "launchd refused"; rm "$state/tell"; }
+            exit
+        fi
+        [ "$why" = "${before:-}" ] || say "no answer since $since, left alone: $why"
+        before="$why"
+        [ "$why" != stuck ] || n=0
+    fi
+    sleep "$pause"
+done
+
+rm -f "$state/said"
+if [ -f "$state/tell" ]; then
+    say "answers again"
+    text "T3 had stopped answering and was restarted at $(at "$state/restarted"). It answers since $(date +%H:%M)."
+    rm "$state/tell"
+fi
+[ -f "$state/second" ] || exit 0
+if timeout 60 t3 thread send "$(cat "$HOME/.config/t3-alive/thread")" "t3-alive: T3 hung for the second time within a day and was restarted at $(at "$state/restarted"). A restart is no cure: please have the cause looked for before a third. $(cat "$state/second")" > /dev/null; then
+    rm "$state/second"
+else
+    say "the thread could not be told; tried again in a minute"
+fi
