@@ -5,7 +5,8 @@
 source "$(dirname "$0")/lib.sh"
 mkdir -p "$TMP/home/Developer/brain/bin" "$TMP/lock"
 ln -s "$HOME/Developer/brain/bin/lock" "$TMP/home/Developer/brain/bin/lock"
-hold=(env HOME="$TMP/home" LOCK_DIR="$TMP/lock" "$REPO/pc/cargo" --one-cargo-hold)
+# (FIRST: without it a hold asked by an agent, or away from a terminal, is refused on this Mac.)
+hold=(env HOME="$TMP/home" LOCK_DIR="$TMP/lock" ONE_CARGO_FIRST=1 "$REPO/pc/cargo" --one-cargo-hold)
 
 check "a hold returns its command's failure" status_is 3 "${hold[@]}" sh -c 'exit 3'
 check "a hold returns its command's success" status_is 0 "${hold[@]}" true

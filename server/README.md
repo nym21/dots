@@ -418,7 +418,7 @@ updates keep it, and it applies without restarting the server.
 
 ## Container images
 
-m6-1 builds container images too, since 29 December 2026. `touch
+The M6s build container images too, since 29 December 2026. `touch
 ~/.config/dots/images` on a mini and its next `ship update` installs
 `Brewfile.images`: colima, Docker and its Compose and Buildx. Nothing of it
 starts by itself: a job starts the virtual machine, with its disk on the
