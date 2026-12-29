@@ -1,0 +1,52 @@
+#!/bin/bash
+# T3, Cinema, the node and all of this Mac's jobs live in its user's login
+# session, which macOS never opens again by itself after a log-out: only a
+# restart does, by the automatic login (12-29: a stray click logged it out, and
+# all of it stayed down for 50 minutes until the owner looked). So a session
+# gone for a minute, with nobody else at the screen, restarts the Mac. Once an
+# hour at most, and only when the session was there since the last start: one
+# that never opens itself is not helped by starting again.
+#
+#   session  since the start  at the screen  restarted < 1 h ago  what happens
+#   there    any              any            any                  noted; the owner told of a restart that brought it back
+#   gone     never there      any            any                  nothing: still starting, or in Setup Assistant
+#   gone     was there        somebody       any                  nothing: another account is in use
+#   gone     was there        nobody         yes                  nothing
+#   gone     was there        nobody         no                   back within a minute: nothing; else a restart
+#
+# A LaunchDaemon runs it every 30 seconds. Log: /var/log/session-guard.log
+set -u
+user="$(defaults read /Library/Preferences/com.apple.loginwindow autoLoginUser)" || exit 0
+uid="$(id -u "$user")" || exit 1
+kept=/var/db/session-guard     # restarted: when it last did; tell: the same, until the owner is told
+seen=/var/run/session-guard    # emptied by macOS at every start
+
+there() { ioreg -n Root -d1 -r | grep -q "\"kCGSSessionUserIDKey\"=${uid}[,})]"; }
+recent() { [ -n "$(find "$1" -mmin "-$2" 2>/dev/null)" ]; } # FILE MINUTES
+answers() { curl -s -o /dev/null -m 3 "http://127.0.0.1:$1/"; }
+
+if there; then
+    touch "$seen"
+    [ -f "$kept/tell" ] || exit 0
+    down=""
+    answers 3773 || down="T3"
+    answers 8080 || down="${down:+$down and }Cinema"
+    # (Its jobs take a few minutes to come up: what still doesn't answer after ten is said.)
+    if [ -n "$down" ] && recent "$kept/tell" 10; then exit 0; fi
+    text="This Mac had lost its login, so it restarted itself at $(date -r "$kept/tell" +%H:%M). "
+    if [ -n "$down" ]; then text+="Not answering ten minutes later: $down."; else text+="T3 and Cinema are back since $(date +%H:%M)."; fi
+    # As the user, whose Messages it goes through (tools/ping in the brain).
+    sudo -u "$user" -H /opt/homebrew/bin/bun "/Users/$user/Developer/brain/tools/ping" --sure "$text" >/dev/null &&
+        rm "$kept/tell" && echo "$(date '+%F %T') told: $text"
+    exit
+fi
+
+[ -f "$seen" ] || exit 0
+[ "$(stat -f %Su /dev/console)" = root ] || exit 0
+recent "$kept/restarted" 60 && exit 0
+sleep 60
+if there || [ "$(stat -f %Su /dev/console)" != root ]; then exit 0; fi
+mkdir -p "$kept"
+touch "$kept/restarted" "$kept/tell"
+echo "$(date '+%F %T') no login session of $user for a minute, nobody at the screen: restarting"
+shutdown -r now

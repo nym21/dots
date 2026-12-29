@@ -63,12 +63,17 @@ defaults -currentHost write com.apple.screensaver idleTime -int 0
 # Mac's own carries only Transmission's address (pc/transmission-vpn says how).
 # A LaunchDaemon brings it up at boot and keeps it alive; its device is
 # registered by hand, once, as it takes the account number.
-echo "Installing Transmission's tunnel..."
+# Its second LaunchDaemon restarts the Mac when its login session is gone
+# (pc/session-guard says why).
 sudo mkdir -p /usr/local/sbin
-sudo install -o root -g wheel -m 755 "$ROLE_DIR/transmission-vpn" /usr/local/sbin/transmission-vpn
-sudo install -o root -g wheel -m 644 "$ROLE_DIR/com.local.transmission-vpn-tunnel.plist" /Library/LaunchDaemons/
-sudo launchctl bootstrap system /Library/LaunchDaemons/com.local.transmission-vpn-tunnel.plist 2>/dev/null ||
-    sudo launchctl kickstart system/com.local.transmission-vpn-tunnel
+for daemon in transmission-vpn:transmission-vpn-tunnel session-guard:session-guard; do
+    echo "Installing ${daemon%%:*}..."
+    label="com.local.${daemon#*:}"
+    sudo install -o root -g wheel -m 755 "$ROLE_DIR/${daemon%%:*}" "/usr/local/sbin/${daemon%%:*}"
+    sudo install -o root -g wheel -m 644 "$ROLE_DIR/$label.plist" /Library/LaunchDaemons/
+    sudo launchctl bootstrap system "/Library/LaunchDaemons/$label.plist" 2>/dev/null ||
+        sudo launchctl kickstart "system/$label"
+done
 
 # This Mac's own node, which its Bitview reads.
 "$ROLE_DIR/bitcoin.sh"
