@@ -387,6 +387,10 @@ or, one that wasn't serving, as a mini benching, once it answers on a new boot. 
 fresh boot before a benchmark keeps runs comparable.
 
 One `fleet update`, `restart`, `reboot` or `shutdown` runs at a time: another stops at once.
+`fleet clear`, a LaunchAgent every 3 minutes, makes up for a clearing of
+Cloudflare's cache that failed, was skipped or was cut short, and tells brain's
+Desk when one is still open after 15 minutes. Each clearing starts a round of
+brain's cache-watch.
 `fleet health`, which a LaunchAgent that setup and `ship update` install runs
 hourly, first runs `fleet join` (a server back from timed work), takes every
 tunnel `fleet.conf` names off any Mac on the tailnet that it lacks (a server

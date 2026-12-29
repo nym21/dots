@@ -173,10 +173,15 @@ missing_steps() {
 # When fleet health last checked the servers.
 FLEET_HEALTH_STAMP="$HOME/Library/Application Support/dots/fleet-health"
 
-# fleet health, as a LaunchAgent that runs it hourly, in place of fleet auto's,
-# which ran fleet update hourly.
+# fleet's LaunchAgents: fleet health, hourly, in place of fleet auto's, which ran
+# fleet update hourly; and fleet clear, every 3 minutes.
 install_fleet_health() {
-    local label=com.local.fleet-health plist="$HOME/Library/LaunchAgents/com.local.fleet-health.plist" tmp old=com.local.fleet-auto
+    install_fleet_agent health 3600
+    install_fleet_agent clear 180
+}
+
+install_fleet_agent() {
+    local label="com.local.fleet-$1" plist="$HOME/Library/LaunchAgents/com.local.fleet-$1.plist" tmp old=com.local.fleet-auto
     tmp="$(mktemp)"
     cat > "$tmp" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -188,7 +193,7 @@ install_fleet_health() {
     <key>ProgramArguments</key>
     <array>
         <string>$HOME/.local/bin/fleet</string>
-        <string>health</string>
+        <string>$1</string>
     </array>
     <key>EnvironmentVariables</key>
     <dict>
@@ -196,11 +201,11 @@ install_fleet_health() {
         <string>$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
     </dict>
     <key>StartInterval</key>
-    <integer>3600</integer>
+    <integer>$2</integer>
     <key>StandardOutPath</key>
-    <string>$HOME/Library/Logs/fleet-health.log</string>
+    <string>$HOME/Library/Logs/fleet-$1.log</string>
     <key>StandardErrorPath</key>
-    <string>$HOME/Library/Logs/fleet-health.log</string>
+    <string>$HOME/Library/Logs/fleet-$1.log</string>
 </dict>
 </plist>
 PLIST

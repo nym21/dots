@@ -196,8 +196,10 @@ printf '#!/bin/bash\necho %s >&2\n' "'password: \"pw\"'" > "$FAKES/security"
 printf '#!/bin/bash\n' > "$FAKES/sleep"
 # Nothing reaches a server or Cloudflare: a call to either fails, said.
 for tool in scp curl rsync; do printf '#!/bin/bash\necho "fake %s: $*" >&2\nexit 1\n' "$tool" > "$FAKES/$tool"; done
+# launchd: only the kick to brain's cache-watch, noted.
+printf '#!/bin/bash\necho "$*" >> "$SIM/launchctl"\n' > "$FAKES/launchctl"
 chmod +x "$FAKES"/*
-for tool in ssh scp curl cf; do
+for tool in ssh scp curl cf launchctl; do
     [ "$(PATH="$FAKES:$PATH" command -v "$tool")" = "$FAKES/$tool" ] || { echo "the fake $tool is not first on PATH: nothing run"; exit 1; }
 done
 
@@ -223,7 +225,11 @@ sim_setup() {
     : > "$SIM/events"
     : > "$SIM/purges"
     : > "$SIM/fetched"
+    : > "$SIM/launchctl"
     rm -rf "${SIM:?}/changes"
+    # brain's wake.js: what the Desk is told, and whether telling it works.
+    mkdir -p "$SIM/home/Developer/brain/tools"
+    printf '%s\n' 'import { appendFileSync, existsSync } from "node:fs"; export const send = (text) => { if (existsSync(process.env.SIM + "/desk-down")) throw Error("down"); appendFileSync(process.env.SIM + "/desk", text + "\n"); };' > "$SIM/home/Developer/brain/tools/wake.js"
 }
 # SERVER in MODE, running VERSION, serving TUNNEL... and its own.
 sim_mini() {

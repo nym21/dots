@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # pc/fleet's functions, taken from it, with ssh, the keychain, and the servers
 # faked: what they record of their calls in $calls says what they did.
-# shellcheck disable=SC2034,SC2088,SC2218,SC2329 # pc/fleet's globals and functions, taken by eval, and stand-ins
+# shellcheck disable=SC2016,SC2031,SC2034,SC2088,SC2218,SC2329 # pc/fleet's globals and functions, taken by eval, and stand-ins
 source "$(dirname "$0")/lib.sh"
 fleet="$REPO/pc/fleet"
 eval "$(sed -n '/^check_password() {/,/^}/p; /^detach() {/,/^}/p;
@@ -355,5 +355,80 @@ sim_fleet update
 for server in m4-2 m6-2; do echo changed > "$SIM/m/$server/cache_installed"; done
 check "a flag change on the pair out of prod restarts it and purges its own hosts alone" eval \
     'sim_fleet update && [ "$(sort -u "$SIM/purges" | xargs)" = "m4-2 m6-2" ] && [ ! -e "$SIM/premature-purges" ]'
+
+# fleet clear makes up for a clearing that failed, was skipped or was cut short.
+open_dir="$TMP/sim/home/Library/Application Support/dots/open-clearing"
+purged() { grep -cx prod "$SIM/purges"; }
+told() { cat "$SIM/desk" 2>/dev/null | grep -c . ; }
+current() { grep -q "rev=$(cat "$SIM/pin.prod")#\|=$(cat "$SIM/pin.prod")" "$SIM/home/Library/Application Support/dots/purged/prod"; }
+# Fleet has run before, so it holds each tunnel's record.
+cleared_once() {
+    sim_setup P0 "$1"
+    sim_fleet tunnels
+    : > "$SIM/purges"
+    : > "$SIM/launchctl"
+}
+
+cleared_once N0
+check "with nothing open, fleet clear clears nothing and takes no lock" eval \
+    'sim_fleet clear && [ ! -s "$SIM/purges" ] && [ ! -s "$SIM/launchctl" ] && [ ! -e "$SIM/home/Library/Application Support/dots/fleet.lock" ]'
+
+cleared_once N1
+echo N1 > "$SIM/pin.prod"
+touch "$SIM/fail-purge.prod"
+sim_fleet tunnels
+rm "$SIM/fail-purge.prod"
+: > "$SIM/purges"
+: > "$SIM/launchctl"
+check "a clearing that failed is made up for by fleet clear" eval \
+    'sim_fleet clear && [ "$(purged)" = 1 ] && current && [ ! -e "$SIM/premature-purges" ]'
+check "one round of cache-watch right after it" grep -q "kickstart -k gui/.*/com.local.cache-watch" "$SIM/launchctl"
+check "and not cleared again" eval 'sim_fleet clear && [ "$(purged)" = 1 ]'
+
+cleared_once N0
+touch "$SIM/m/m4-1/unreachable"
+for server in m6-1 m4-2 m6-2; do echo changed > "$SIM/m/$server/cache_running"; done
+sim_fleet tunnels
+: > "$SIM/purges"
+check "a server that's silent, still connected: not cleared, nothing told yet" eval \
+    'sim_fleet clear && [ "$(purged)" = 0 ] && [ "$(told)" = 0 ]'
+check "open for 15 minutes: the Desk is told, once" eval \
+    'echo $(($(date +%s) - 901)) > "$open_dir/prod" && sim_fleet clear && sim_fleet clear && [ "$(grep -c "cache of prod" "$SIM/desk")" = 1 ]'
+rm "$SIM/m/m4-1/unreachable"
+echo changed > "$SIM/m/m4-1/cache_running"
+check "it comes back: cleared, and nothing left open" eval \
+    'sim_fleet clear && [ "$(purged)" = 1 ] && [ ! -e "$open_dir/prod" ] && [ ! -e "$open_dir/prod.told" ]'
+
+cleared_once N0
+echo changed > "$SIM/m/m6-1/cache_running"
+echo changed > "$SIM/m/m4-1/cache_running"
+echo -1 > "$SIM/m/m4-1/down"
+touch "$SIM/m/m4-1/unreachable"
+check "a server that stays off, its connector gone, holds nothing up" eval \
+    'sim_fleet clear && [ "$(purged)" = 1 ]'
+
+cleared_once N0
+for server in m4-1 m6-1; do echo changed > "$SIM/m/$server/cache_running"; done
+touch "$SIM/desk-down" "$SIM/fail-purge.prod"
+sim_fleet clear
+echo $(($(date +%s) - 901)) > "$open_dir/prod"
+sim_fleet clear
+check "a Desk that can't be told is told at the next run" eval \
+    '[ "$(told)" = 0 ] && rm "$SIM/desk-down" && sim_fleet clear && [ "$(told)" = 1 ]'
+
+# Killed at its last change to the tunnels, so before the clearing.
+cleared_once N1
+echo N1 > "$SIM/pin.prod"
+rm -rf "${SIM:?}/changes"
+sim_fleet tunnels
+changes=("$SIM"/changes/*)
+total="${#changes[@]}"
+cleared_once N1
+echo N1 > "$SIM/pin.prod"
+rm -rf "${SIM:?}/changes"
+{ KILL_AT="$total" sim_fleet tunnels; } 2> /dev/null
+check "(killed with the tunnels moved and nothing cleared)" eval '[ "$(purged)" = 0 ] && sim_final "m4-2 m6-2" P0'
+check "a run killed in the middle is made up for by fleet clear" eval \
+    'sim_fleet clear && [ "$(purged)" = 1 ] && current && [ ! -e "$SIM/premature-purges" ]'
 
 finish

@@ -56,6 +56,9 @@ set -euo pipefail
 #                              a day ago by default, at each change, the fewest,
 #                              and when below its floor, from their tunnels.log
 #   fleet purge [SERVER...]    purge Cloudflare's cache of the servers' hostnames
+#   fleet clear                make up for a clearing of that cache that failed,
+#                              was skipped or was cut short (its LaunchAgent,
+#                              every 3 minutes)
 #   fleet health               fleet join, every tunnel fleet.conf names taken
 #                              off any Mac on the tailnet it lacks, then log
 #                              and report what fails, hourly
@@ -160,7 +163,7 @@ cf() {
 }
 
 usage() {
-    echo "Usage: fleet init | add SERVER... | remove SERVER... | status | update | restart | reboot | shutdown [--force] [SERVER...] | leave SERVER... | join | serve SERVER... | floor | purge [SERVER...] | role [SERVER] | tunnels [--force] | rotate TUNNEL... | log [SINCE] | health" >&2
+    echo "Usage: fleet init | add SERVER... | remove SERVER... | status | update | restart | reboot | shutdown [--force] [SERVER...] | leave SERVER... | join | serve SERVER... | floor | purge [SERVER...] | role [SERVER] | tunnels [--force] | rotate TUNNEL... | log [SINCE] | health | clear" >&2
     exit 1
 }
 
@@ -879,6 +882,65 @@ purge_changed() {
         END { for (t in serving) if (!(t in mixed)) print t "\t" states[t] }' "$work/serving")
 }
 
+# The tunnels whose cache is not of what they serve, from the last probe: one a
+# server holds ready or draining whose state is not the one last cleared for,
+# "pending" or no record included.
+open_clearings() {
+    local tunnel state
+    awk -F '\t' '$3 && $2 != "" { print $1 "\t" $2 }' "$work/serving" |
+        while IFS=$'\t' read -r tunnel state; do
+            [ "$(cat "$PURGED/$tunnel" 2>/dev/null)" = "$state" ] || echo "$tunnel"
+        done | sort -u
+}
+
+# fleet clear, from its LaunchAgent every 3 minutes. It reads the servers
+# without the fleet lock, so that no run by hand or release meets a busy lock
+# for nothing, and takes it only when a clearing is open. $OPEN/TUNNEL holds
+# when it was first seen open, and TUNNEL.told that the Desk was told.
+#   nothing open                        -> nothing, the lock left alone
+#   open, another run holds the lock    -> nothing now: that run clears, or the next tick
+#   open, cleared                       -> one round of cache-watch (purge)
+#   open: purge fails, cf logged out, or a server that may serve it is silent
+#                                       -> tried again in 3 minutes
+#   still open after $tell_after        -> told to the Desk, once
+#   the Desk can't be told              -> tried again in 3 minutes
+#   killed                              -> the records are the old ones: the next tick
+OPEN="$STATE_DIR/open-clearing"
+tell_after=900
+WAKE="$HOME/Developer/brain/tools/wake.js"
+clear_open() {
+    local open tunnel since
+    work="$(mktemp -d)"
+    trap 'rm -rf "$work"' EXIT
+    probe
+    open="$(open_clearings)"
+    if [ -z "$open" ]; then rm -rf "$OPEN"; return 0; fi
+    mkdir -p "$OPEN"
+    for tunnel in $open; do [ -e "$OPEN/$tunnel" ] || date +%s > "$OPEN/$tunnel"; done
+    lock 2>/dev/null
+    trap 'rm -rf "$work" "$LOCK"' EXIT
+    # (A run of its own, so that one that fails still gets told.)
+    (cf_logged_in && roles && purge_changed) || true
+    open="$(open_clearings)"
+    for tunnel in "$OPEN"/*; do
+        tunnel="${tunnel##*/}"
+        grep -qx "${tunnel%.told}" <<< "$open" || rm -f "$OPEN/$tunnel"
+    done
+    for tunnel in $open; do
+        since="$(cat "$OPEN/$tunnel" 2>/dev/null || date +%s)"
+        [ $(($(date +%s) - since)) -ge "$tell_after" ] && [ ! -e "$OPEN/$tunnel.told" ] || continue
+        if desk "fleet clear: Cloudflare's cache of $tunnel has not been cleared since $(date -r "$since" '+%H:%M'), though what it serves changed: visitors may get old answers. ~/Library/Logs/fleet-clear.log says why; it keeps trying every 3 minutes."; then
+            : > "$OPEN/$tunnel.told"
+        else
+            echo "Could not tell the Desk that $tunnel's cache is not cleared." >&2
+        fi
+    done
+}
+
+desk() {
+    printf %s "$1" | WAKE="$WAKE" bun -e 'const { send } = await import(process.env.WAKE); send(await Bun.stdin.text())'
+}
+
 # Whether PASSWORD is server_user's on SERVER: status 0 when it is, 1 when the
 # server refuses it, and 2 when it does not answer, or ssh fails, which says
 # nothing of the password.
@@ -1284,7 +1346,11 @@ purge() {
     echo "Purging Cloudflare's cache of" $hosts
     # cf checks the API envelope before unwrapping it to the purge receipt.
     cf cache purge --zone "$DOMAIN" --force --body "$(jq -Rnc '{hosts: [inputs]}' <<< "$hosts")" |
-        jq -es 'length == 1 and (.[0].id | type == "string" and length > 0)' >/dev/null
+        jq -es 'length == 1 and (.[0].id | type == "string" and length > 0)' >/dev/null || return 1
+    # A round of brain's cache-watch looks right after each clearing (-k: one
+    # already running began before it).
+    launchctl kickstart -k "gui/$(id -u)/com.local.cache-watch" >/dev/null 2>&1 ||
+        echo "cache-watch did not start; its hourly run looks instead." >&2
 }
 
 # One fleet update or restart at a time, as two would take servers down at
@@ -2235,6 +2301,10 @@ case "$command" in
     health)
         [ "$#" -eq 0 ] || usage
         watch
+        ;;
+    clear)
+        [ "$#" -eq 0 ] || usage
+        clear_open
         ;;
     purge)
         cf_logged_in
