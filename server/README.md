@@ -416,6 +416,16 @@ Access**, **+**, Cmd-Shift-G, `~/Applications/Rex Server.app`. Without it they
 fail with "Operation not permitted". macOS ties the grant to Rex's signature, so
 updates keep it, and it applies without restarting the server.
 
+## Container images
+
+m6-1 builds container images too, since 29 December 2026. `touch
+~/.config/dots/images` on a mini and its next `ship update` installs
+`Brewfile.images`: colima, Docker and its Compose and Buildx. Nothing of it
+starts by itself: a job starts the virtual machine, with its disk on the
+external drive (`COLIMA_HOME=/Volumes/External/colima`), and stops it when it
+ends. Compose is found once `~/.docker/config.json` names Homebrew's plugins:
+`{"cliPluginsExtraDirs": ["/opt/homebrew/lib/docker/cli-plugins"]}`.
+
 ## Locate a mini
 
 Run `ship locate` on the mini to loop a short sound, or start it remotely:

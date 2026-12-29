@@ -92,8 +92,11 @@ link_commands
 echo "Updating Homebrew..."
 brew update
 # Install what the Brewfiles gained, then upgrade everything.
-brew bundle install --file="$DOTS_DIR/shared/Brewfile"
-brew bundle install --file="$DOTS_DIR/$ROLE/Brewfile"
+brewfiles=("$DOTS_DIR/shared/Brewfile" "$DOTS_DIR/$ROLE/Brewfile")
+[ ! -e "$HOME/.config/dots/images" ] || brewfiles+=("$SERVER_DIR/Brewfile.images")
+for file in "${brewfiles[@]}"; do
+    brew bundle install --file="$file"
+done
 brew upgrade
 
 echo "Updating Rust and the Cargo tools..."
@@ -110,7 +113,7 @@ unlisted="$(comm -23 \
         cargo install --list | awk '/^[[:alnum:]_-]+ v[^ ]+/ && $1 !~ /^bitview/ { print $1 }'
     } | sort -u) \
     <({
-        sed -nE 's/^(brew|cask) "([^"]*)".*/\2/p' "$DOTS_DIR/shared/Brewfile" "$DOTS_DIR/$ROLE/Brewfile" |
+        sed -nE 's/^(brew|cask) "([^"]*)".*/\2/p' "${brewfiles[@]}" |
             sed 's#.*/##'
         cat "$DOTS_DIR/shared/cargo.txt" "$DOTS_DIR/$ROLE/cargo.txt" 2>/dev/null
     } | sort -u) | paste -s -d ' ' -)"

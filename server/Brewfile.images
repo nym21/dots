@@ -1,0 +1,6 @@
+# For a mini that builds container images, which ~/.config/dots/images marks
+# (server/README.md, "Container images").
+brew "colima"
+brew "docker"
+brew "docker-buildx"
+brew "docker-compose"
