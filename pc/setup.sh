@@ -99,7 +99,9 @@ agent_dir="$HOME/Library/LaunchAgents"
 mkdir -p "$agent_dir" "$HOME/Library/Logs"
 link "$ROLE_DIR/bitview-dev" "$HOME/.local/bin/bitview-dev"
 # bitview-dev builds what bitviewd runs, and restarts it onto each build.
-for job in bitviewd bitview-dev; do
+# session-alarm's token is its tunnel's, "mac", from Cloudflare (cf tunnels
+# token get), kept by hand in ~/.config/session-alarm/token.
+for job in bitviewd bitview-dev session-alarm; do
     label=com.local.$job
     plist="$agent_dir/$label.plist"
     if ! cmp -s "$ROLE_DIR/$label.plist" "$plist" ||

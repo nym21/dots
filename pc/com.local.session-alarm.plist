@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Says that this Mac's login session is there, to somebody who isn't this Mac: a Cloudflare tunnel ("mac") that leads
+     nowhere and runs only inside the session. When it drops, Cloudflare mails the owner (its notification "This Mac is
+     gone"). For what pc/session-guard can't mend: a restart that never comes back, no power, no internet. -->
+<plist version="1.0">
+<dict>
+	<key>KeepAlive</key>
+	<true/>
+	<key>Label</key>
+	<string>com.local.session-alarm</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/bin/sh</string>
+		<string>-c</string>
+		<string>exec /opt/homebrew/bin/cloudflared tunnel --no-autoupdate --loglevel error run --token-file "$HOME/.config/session-alarm/token"</string>
+	</array>
+	<key>ProcessType</key>
+	<string>Background</string>
+</dict>
+</plist>
