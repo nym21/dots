@@ -145,8 +145,8 @@ echo "Bluetooth power: $(blueutil --power)"
 # Keep audiomxd suspended only while the console is at the login screen.
 # A suspended audiomxd is not restarted by macOS, so during a desktop session
 # every app that touches audio would hang on it. The guard resumes it as soon
-# as a user logs in. locate.sh holds it running for playback by refreshing
-# the hold file; holds older than a minute are ignored.
+# as a user logs in. Whatever needs sound holds it running by touching the
+# hold file, which any user may; holds older than a minute are ignored.
 PLIST_DEST="/Library/LaunchDaemons/com.local.suspend-audiomxd.plist"
 SERVICE="system/com.local.suspend-audiomxd"
 
@@ -166,7 +166,7 @@ cat > "$PLIST_TMP" <<'PLIST'
         <string>/bin/sh</string>
         <string>-c</string>
         <string>
-hold=/var/run/com.local.audiomxd-hold
+hold=/var/tmp/com.local.audiomxd-hold
 while :; do
     signal=CONT
     if [ "$(/usr/bin/stat -f %Su /dev/console 2>/dev/null)" = root ]; then

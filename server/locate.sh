@@ -14,7 +14,7 @@ original_output=""
 playback_output=""
 saved_volume=""
 saved_mute=""
-AUDIOMXD_HOLD=/var/run/com.local.audiomxd-hold
+AUDIOMXD_HOLD=/var/tmp/com.local.audiomxd-hold
 holding_audiomxd=false
 
 restore_audio() {
@@ -31,8 +31,7 @@ restore_audio() {
     fi
     # The server's login-screen guard suspends audiomxd again once released.
     if [ "$holding_audiomxd" = true ]; then
-        sudo -n /bin/rm -f "$AUDIOMXD_HOLD" ||
-            echo "Could not release the audiomxd hold; it expires within a minute." >&2
+        rm -f "$AUDIOMXD_HOLD"
     fi
 }
 
@@ -46,11 +45,10 @@ stopped_audiomxd="$(
         awk '$1 ~ /T/ && $2 == "/usr/libexec/audiomxd" { found = 1 } END { if (found) print "yes" }'
 )"
 if [ "$(stat -f %Su /dev/console)" = root ] || [ -n "$stopped_audiomxd" ]; then
-    sudo -v
     echo "Temporarily resuming audiomxd for playback."
     holding_audiomxd=true
-    sudo -n /usr/bin/touch "$AUDIOMXD_HOLD"
-    sudo -n /usr/bin/killall -CONT audiomxd || true
+    touch "$AUDIOMXD_HOLD"
+    sleep 3 # (the guard looks every two seconds)
 fi
 
 # Use an existing selector if available; never install anything.
@@ -75,10 +73,7 @@ osascript -e 'set volume output volume 100 output muted false'
 
 echo "Playing a short sound repeatedly on $(hostname) at 100% volume. Press Ctrl-C to stop."
 while true; do
-    # Refresh the hold; this also keeps sudo authorized for cleanup.
-    if [ "$holding_audiomxd" = true ]; then
-        sudo -n /usr/bin/touch "$AUDIOMXD_HOLD"
-    fi
+    [ "$holding_audiomxd" = false ] || touch "$AUDIOMXD_HOLD"
     afplay /System/Library/Sounds/Ping.aiff
     sleep 1
 done

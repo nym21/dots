@@ -120,9 +120,12 @@ waits on it indefinitely. Suspending it during a desktop session makes apps,
 Safari, and the menu bar hang, which is why the guard applies only at the
 login screen. Audio may take up to two seconds to resume after logging in.
 
-`server/locate.sh` keeps the daemon running during playback by refreshing
-`/var/run/com.local.audiomxd-hold`. The guard ignores a hold older than one
-minute, so an interrupted script cannot leave the workaround off for long.
+While it is suspended no program has sound: a browser's `AudioContext` stays
+`suspended` for ever, or its clock stands still. Whatever needs sound touches
+`/var/tmp/com.local.audiomxd-hold` at least once a minute, as
+`server/locate.sh` does; any user may, and the daemon runs again within two
+seconds. The guard ignores a hold older than one minute, so an interrupted
+script cannot leave the workaround off for long.
 This is a workaround for the macOS bug and does not change SIP.
 
 At the login screen, verify that the daemon's state contains `T` and check
@@ -439,7 +442,7 @@ to 100%. With `SwitchAudioSource`, which server setup installs, it prefers the
 built-in speaker; without it, select that in **System Settings > Sound > Output**
 if needed.
 Ctrl-C stops playback and restores the previous output, volume, and mute state.
-At the login screen, the script uses `sudo` to hold `audiomxd` running before
+At the login screen, the script holds `audiomxd` running before
 touching audio settings and releases the hold after restoring them; the guard
 then suspends it again within two seconds. It also cleans up on termination,
 SSH disconnection, or command failure.
